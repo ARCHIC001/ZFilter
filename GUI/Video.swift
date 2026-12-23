@@ -42,7 +42,7 @@ struct VideoLUT {
                 }
             }
         } else {
-            let text = try String(contentsOf: url,encoding: .utf8)
+            let text = try String(contentsOf: url,encoding: .utf8).trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}"))
             for line in text.split(whereSeparator: \.isNewline) {
                 let fields = line.prefix { $0 != "#" }.split(whereSeparator: \.isWhitespace)
                 guard let first = fields.first else { continue }
@@ -83,16 +83,17 @@ struct VideoLUT {
 struct VideoLUTMenu: View {
     @Binding var lut: VideoLUT
     @State private var message: String?
-    @State private var imported: VideoLUT?
+    @Binding var imported: VideoLUT?
+    @State private var request = UUID()
     var body: some View {
         Menu {
-            Button("原片 · 关闭 LUT") { lut = .original }
+            Button("原片 · 关闭 LUT") { request = UUID(); lut = .original }
             Section("Log → Rec.709") {
                 ForEach(VideoLUT.presets,id: \.self) { url in
                     Button(url.deletingPathExtension().lastPathComponent) { load(url) }
                 }
             }
-            if let imported { Button(imported.name) { lut = imported } }
+            if let imported { Button(imported.name) { request = UUID(); lut = imported } }
             Button("导入 .cube…") {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = false
@@ -107,12 +108,14 @@ struct VideoLUTMenu: View {
         } message: { Text(message ?? "") }
     }
     private func load(_ url: URL) {
+        let token = UUID(); request = token
         Task {
             do {
                 let result = try await Task.detached { try VideoLUT.read(url) }.value
+                guard request == token else { return }
                 if url.pathExtension.lowercased() == "cube" { imported = result }
                 lut = result
-            } catch { message = error.localizedDescription }
+            } catch { if request == token { message = error.localizedDescription } }
         }
     }
 }

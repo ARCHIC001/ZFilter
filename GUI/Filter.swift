@@ -69,6 +69,7 @@ enum ProjectReadState { case ready, loading, failed }
     @Published var videos: [Photo] = []
     @Published var poolVideos: [Photo] = []
     @Published var videoLUT = VideoLUT.original
+    @Published var importedLUT: VideoLUT?
     @Published var activePhotos: [Photo] = []
     @Published var activeRawPhotos: [Photo] = []
     @Published var poolPhotos: [Photo] = []
@@ -833,7 +834,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("删除整个待删池？").font(.headline)
                 Text(plan.root).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                Text("以下 \(plan.directories.count) 个待删池文件夹及其中全部内容会移入系统废纸篓。可用 ⌘Z 撤回。")
+                Text("以下 \(plan.directories.count) 个待删池文件夹中的所有照片、视频和其他文件都会移入系统废纸篓，包含当前筛选范围之外的素材。可用 ⌘Z 撤回。")
                     .fixedSize(horizontal: false, vertical: true)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 7) {
@@ -935,10 +936,10 @@ struct ContentView: View {
                             if m.root == project.root {
                                 if m.projectReadState == .loading { ProgressView().controlSize(.small) }
                                 else {
-                                    sidebarFolder(nil)
+                                    sidebarFolder(nil).padding(.leading, 35)
                                     OutlineGroup(m.folderTree,children: \.children) { folder in
                                         sidebarFolder(folder)
-                                    }.id(m.showPool)
+                                    }.id(m.showPool).padding(.leading, 21)
                                 }
                             }
                         } label: { projectRow(project) }
@@ -965,7 +966,7 @@ struct ContentView: View {
         let detail = project.name+" · "+state+"\n"+connection.detail+"\n"+project.root
         return Button {
             if !m.collapsed { expandedProject = project.root }
-            if selected && !m.collapsed { m.browseFolder(nil) } else { m.open(project.root) }
+            if selected && !m.collapsed && !m.currentProjectOffline { m.browseFolder(nil) } else { m.open(project.root) }
         } label: {
             HStack(spacing: 10) {
                 ZStack(alignment: .bottomTrailing) {
@@ -1248,7 +1249,7 @@ struct ContentView: View {
         VStack(alignment: .leading,spacing: 5) {
             Text(m.currentPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "沉浸选片")
                 .font(.system(size: 14,weight: .medium)).lineLimit(1).truncationMode(.middle)
-            Text((m.currentProjectOffline ? "项目离线 · " : m.viewingLabel+" · ")+(m.viewingVideo ? m.videoLUT.name : m.viewportLabel))
+            Text((m.currentProjectOffline ? "项目离线 · " : m.viewingLabel+" · ")+(m.viewingVideo ? "空格播放 / 暂停" : m.viewportLabel))
                 .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
         }.frame(minWidth: 100, idealWidth: 132, maxWidth: .infinity, alignment: .leading)
     }
@@ -1263,7 +1264,7 @@ struct ContentView: View {
     var viewerActionTools: some View {
         HStack(spacing: 2) {
             if m.viewingVideo {
-                VideoLUTMenu(lut: $m.videoLUT)
+                VideoLUTMenu(lut: $m.videoLUT, imported: $m.importedLUT)
             } else {
             Button { m.focusCurrent() } label: { Image(systemName: "viewfinder") }.buttonStyle(ViewerToolStyle(active: m.focusTracking)).help("对焦点 / 中心兜底 100%，切图保持 · 0 / O").accessibilityLabel("对焦点放大").accessibilityValue(m.focusTracking ? "切图保持" : "未开启")
             Button { m.fitCurrent() } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }.help("适应窗口，退出对焦点保持 · 、").accessibilityLabel("缩小至适应窗口")
