@@ -1170,6 +1170,23 @@ func runMetadataTests(_ jpeg: String,temp: URL) throws {
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1280,height:960),styleMask:[.titled],backing:.buffered,defer:false)
         window.appearance=NSAppearance(named:scheme == .light ? .aqua : .darkAqua)
         window.contentView=view; window.title="Filter appearance QA"; window.makeKeyAndOrderFront(nil)
+        if CommandLine.arguments.contains("--video-preview") {
+            app.activate()
+            model.page = 1; model.exif = true; model.deleteMode = "视频"
+            model.videoLUT = try VideoLUT.read(VideoLUT.presets.first { $0.lastPathComponent.contains("N-Log") }!)
+            window.setContentSize(NSSize(width: 1200,height: 790))
+            window.center()
+            try await Task.sleep(nanoseconds: 1_200_000_000)
+            model.handleKey(49)
+            try await Task.sleep(nanoseconds: 500_000_000)
+            model.handleKey(49)
+            let capture = Process()
+            capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            capture.arguments = ["-x","-o","-l", String(window.windowNumber),output.appendingPathComponent("video-\(scheme).png").path]
+            try capture.run(); capture.waitUntilExit()
+            window.orderOut(nil)
+            continue
+        }
         if checkPicker {
             app.activate()
             model.page = 1; model.exif = true; model.deleteMode = "仅 JPEG"

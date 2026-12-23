@@ -76,8 +76,15 @@ enum ProjectReadState { case ready, loading, failed }
     @Published var poolBatches: [PoolBatch] = []
     @Published private(set) var poolDirectories: [String] = []
     @Published private(set) var shadowPool: ShadowPool?
-    @Published private(set) var activeFolders: [String] = []
-    @Published private(set) var poolFolders: [String] = []
+    private(set) var activeTree: [PhotoFolder] = []
+    private(set) var poolTree: [PhotoFolder] = []
+    @Published private(set) var activeFolders: [String] = [] {
+        didSet { if oldValue != activeFolders { activeTree = PhotoFolder.tree(activeFolders) } }
+    }
+    @Published private(set) var poolFolders: [String] = [] {
+        didSet { if oldValue != poolFolders { poolTree = PhotoFolder.tree(poolFolders) } }
+    }
+    var folderTree: [PhotoFolder] { showPool ? poolTree : activeTree }
     @Published private(set) var selectedFolders: [Bool: String] = [:]
     @Published private(set) var removingPool = false
     @Published var showPool = false
@@ -357,7 +364,13 @@ enum ProjectReadState { case ready, loading, failed }
         videos = lib.videos ?? []; poolVideos = lib.poolVideos ?? []
         poolDirectories = lib.poolDirectories ?? []
         shadowPool = lib.shadowPool; activeFolders = lib.activeFolders ?? []; poolFolders = lib.poolFolders ?? []
-        if projectReadState == .loading && shadowPool != nil { mode = "shadow" }
+        if projectReadState == .loading {
+            if shadowPool != nil { mode = "shadow" }
+            if activePhotos.isEmpty && activeRawPhotos.isEmpty && !videos.isEmpty { deleteMode = "视频" }
+            else if viewingVideo && videos.isEmpty {
+                deleteMode = activePhotos.contains { $0.status == "已配对" } ? "JPEG + RAW" : activePhotos.isEmpty ? "仅 RAW" : "仅 JPEG"
+            }
+        }
         if let path = selectedFolders[false], !activeFolders.contains(path) { selectedFolders[false] = nil }
         if let path = selectedFolders[true], !poolFolders.contains(path) { selectedFolders[true] = nil }
         removeAssets(departed,pool: false); removeAssets(poolDeparted,pool: true)
@@ -643,10 +656,12 @@ enum ProjectReadState { case ready, loading, failed }
                     if photo.video != nil, let entry = batch.entries.first {
                         staged.video = entry.trash
                         poolVideos.append(staged)
+                    } else {
+                        staged.status = staged.jpeg.isEmpty ? "仅 RAW" : staged.raw == nil ? "仅 JPEG" : "已配对"
+                        staged.source = "待删池 · 原始配对"
+                        if !staged.jpeg.isEmpty { poolPhotos.append(staged) }
+                        if staged.raw != nil { poolRawPhotos.append(staged) }
                     }
-                    staged.status = staged.jpeg.isEmpty ? "仅 RAW" : staged.raw == nil ? "仅 JPEG" : "已配对"
-                    staged.source = "待删池 · 原始配对"
-                    if !staged.jpeg.isEmpty { poolPhotos.append(staged) }; if staged.raw != nil { poolRawPhotos.append(staged) }
                     status = "已出局 → 待删池 · \(paths.count) 个文件 · 可随时恢复"
                 } else {
                     let count = try await FileActions.perform { try FileActions.trash(paths, journal: trashJournal) }
@@ -654,9 +669,9 @@ enum ProjectReadState { case ready, loading, failed }
                     status = "已出局 → 废纸篓 · \(count) 个文件 · ⌘Z 撤回"
                 }
                 for path in paths {
+                    let category = photo.video != nil ? "video" : path == photo.jpeg ? "jpg" : "raw"
                     let bytes = photo.videoBytes ?? (path == photo.jpeg ? (photo.jpegBytes ?? 0) : (photo.rawBytes ?? 0))
                     if !wasPool {
-                        let category = photo.video != nil ? "video" : path == photo.jpeg ? "jpg" : "raw"
                         sizes[category] = max(0, (sizes[category] ?? 0)-bytes)
                         sizes["active"] = max(0, (sizes["active"] ?? 0)-bytes)
                     }
@@ -667,8 +682,7 @@ enum ProjectReadState { case ready, loading, failed }
                         sizes["media"] = max(0, (sizes["media"] ?? 0)-bytes)
                         mediaCount = max(0, mediaCount-1)
                     }
-                    let key = photo.video != nil ? "video" : path == photo.jpeg ? "jpg" : "raw"
-                    if !wasPool { counts[key] = max(0, (counts[key] ?? 0)-1); let ext = URL(fileURLWithPath: path).pathExtension.uppercased(); formats[ext] = max(0, (formats[ext] ?? 0)-1) }
+                    if !wasPool { counts[category] = max(0, (counts[category] ?? 0)-1); let ext = URL(fileURLWithPath: path).pathExtension.uppercased(); formats[ext] = max(0, (formats[ext] ?? 0)-1) }
                 }
                 paired = activePhotos.filter { $0.raw != nil }.count; orphanRaw = activeRawPhotos.filter { $0.jpeg.isEmpty }.count; saveProject()
             } catch {
@@ -799,6 +813,7 @@ struct ContentView: View {
         .confirmationDialog("撤销最近一次整理，将文件移回原目录？", isPresented: $confirmUndo, titleVisibility: .visible) { Button("撤销整理") { Task { await m.run(true) } } }
         .onChange(of: m.mode) { _, _ in m.schedulePreview() }.onChange(of: m.travel) { _, _ in m.schedulePreview() }.onChange(of: m.rules) { _, _ in m.schedulePreview() }
         .onChange(of: m.appearance, initial: true) { _, appearance in NSApp.appearance = appearance.native }
+        .onChange(of: m.root,initial: true) { _, root in expandedProject = root }
         .onAppear { installKeys() }
         .sheet(item: $editingProject) { project in
             VStack(alignment: .leading, spacing: 18) {
@@ -921,7 +936,7 @@ struct ContentView: View {
                                 if m.projectReadState == .loading { ProgressView().controlSize(.small) }
                                 else {
                                     sidebarFolder(nil)
-                                    OutlineGroup(PhotoFolder.tree(m.showPool ? m.poolFolders : m.activeFolders),children: \.children) { folder in
+                                    OutlineGroup(m.folderTree,children: \.children) { folder in
                                         sidebarFolder(folder)
                                     }.id(m.showPool)
                                 }
@@ -1300,7 +1315,7 @@ struct ContentView: View {
             .accessibilityValue(m.currentFolderTitle)
             .help(m.selectedFolders[m.showPool] ?? "按目录选片")
             .popover(isPresented: $choosingFolder, arrowEdge: .top) {
-                let tree = PhotoFolder.tree(m.showPool ? m.poolFolders : m.activeFolders)
+                let tree = m.folderTree
                 VStack(alignment: .leading, spacing: 9) {
                     Text(m.showPool ? "待删池目录" : "项目目录")
                         .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 8)
@@ -1320,7 +1335,7 @@ struct ContentView: View {
     }
     func folderPickerRow(_ title: String, path: String?) -> some View {
         let selected = path == m.selectedFolders[m.showPool]
-        return Button { m.selectFolder(path); choosingFolder = false } label: {
+        return Button { m.browseFolder(path); choosingFolder = false } label: {
             HStack(spacing: 8) {
                 Image(systemName: path == nil ? "folder.fill" : "folder").foregroundStyle(.secondary)
                 Text(title).lineLimit(1).truncationMode(.middle)
