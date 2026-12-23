@@ -136,6 +136,11 @@ def scan(root, mode="normal", rules=None, travel=False):
         return in_pool(path.parent)
     for batch in batches:
         photo = batch['photo']
+        if video := photo.get('video'):
+            staged = mapped(video, batch)
+            if staged:
+                photo['video'] = str(staged)
+            continue
         j, r = mapped(photo['jpeg'], batch), mapped(photo.get('raw'), batch)
         # Each physical file belongs to its own pool. Moving only RAW must not
         # hide its untouched JPEG, or manufacture a JPEG in the RAW pool.
@@ -238,6 +243,12 @@ def scan(root, mode="normal", rules=None, travel=False):
                    if (staged := Path(entry['trash'])) in file_set and shadow(staged)]
         if entries:
             visible_batches.append({**batch, 'entries': entries})
+    videos, pool_videos = [], []
+    for path in files:
+        if path.suffix.lower() in core.VIDEO_CONTAINER_EXT:
+            (pool_videos if shadow(path) else videos).append({
+                'video': str(path), 'videoBytes': file_sizes[path], 'jpeg': '', 'raw': None,
+                'status': '视频', 'source': ''})
     active_folders, pool_folders = [], set()
     for directory in sorted(directories):
         if in_pool(directory):
@@ -246,7 +257,7 @@ def scan(root, mode="normal", rules=None, travel=False):
                                 if parent != root and parent.is_relative_to(root))
         else:
             active_folders.append(str(directory))
-    return {'root': str(root), 'pending': pending, 'photos': active, 'rawPhotos': active_raw, 'poolPhotos': pool, 'poolRawPhotos': pool_raw, 'poolBatches': visible_batches, 'poolDirectories': sorted(map(str, shadow_roots)), 'shadowPool': mirror, 'activeFolders': active_folders, 'poolFolders': sorted(map(str, pool_folders)), 'counts': counts, 'formats': formats, 'sizes': sizes, 'mediaCount': media_count, 'organized': organized, 'preview': preview, 'paired': sum(p['raw'] is not None for p in active), 'orphanRaw': sum(not p['jpeg'] for p in active_raw), 'ambiguous': sum(p['status']=='配对歧义' for p in active), 'history': history}
+    return {'root': str(root), 'pending': pending, 'videos': videos, 'poolVideos': pool_videos, 'photos': active, 'rawPhotos': active_raw, 'poolPhotos': pool, 'poolRawPhotos': pool_raw, 'poolBatches': visible_batches, 'poolDirectories': sorted(map(str, shadow_roots)), 'shadowPool': mirror, 'activeFolders': active_folders, 'poolFolders': sorted(map(str, pool_folders)), 'counts': counts, 'formats': formats, 'sizes': sizes, 'mediaCount': media_count, 'organized': organized, 'preview': preview, 'paired': sum(p['raw'] is not None for p in active), 'orphanRaw': sum(not p['jpeg'] for p in active_raw), 'ambiguous': sum(p['status']=='配对歧义' for p in active), 'history': history}
 
 
 def emit(data):

@@ -22,7 +22,7 @@ final class ThumbnailStore {
         waiting[path] = [completion]; lock.unlock()
         let operation = BlockOperation {
             let image: CGImage? = autoreleasepool {
-                MediaDecoder.decode(path,maxPixelSize: 320)?.image
+                VideoMedia.isVideo(path) ? VideoMedia.poster(path) : MediaDecoder.decode(path,maxPixelSize: 320)?.image
             }
             if let image { self.cache.setObject(ThumbnailFrame(image), forKey: path as NSString, cost: image.bytesPerRow * image.height) }
             self.lock.lock(); let callbacks = self.waiting.removeValue(forKey: path) ?? []; self.lock.unlock()
@@ -42,7 +42,7 @@ struct FilmstripEntry: Identifiable {
         guard burstCount > 1 else { return nil }
         return burstFrame.map { "\($0)/\(burstCount)" } ?? "×\(burstCount)"
     }
-    var id: String { raw ? photo.raw ?? "" : photo.jpeg }
+    var id: String { raw ? photo.raw ?? "" : photo.id }
 }
 func filmstripEntries(_ photos: [Photo], index: Int,raw: Bool = false) -> [FilmstripEntry] {
     guard photos.indices.contains(index) else { return [] }
@@ -61,7 +61,7 @@ struct FilmstripBar: View {
     @EnvironmentObject var m: Model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
-    var selectionHue: FilterPalette { m.deleteMode == "仅 JPEG" ? .green : m.deleteMode == "仅 RAW" ? .yellow : .red }
+    var selectionHue: FilterPalette { m.viewingVideo ? .blue : m.deleteMode == "仅 JPEG" ? .green : m.deleteMode == "仅 RAW" ? .yellow : .red }
     var body: some View {
         let photos = m.photos
         let groups = m.burstGroups
@@ -111,7 +111,7 @@ struct FilmstripScrubber: View {
     var body: some View {
         let position = min(draft ?? index, photos.count-1)
         let photo = photos[position]
-        let name = URL(fileURLWithPath: raw ? photo.raw ?? "" : photo.jpeg).lastPathComponent
+        let name = URL(fileURLWithPath: raw ? photo.raw ?? "" : photo.id).lastPathComponent
         VStack(spacing: 2) {
             GeometryReader { geometry in
                 let width = max(0, geometry.size.width-12)
@@ -248,7 +248,7 @@ final class FilmstripTile: NSView {
         CATransaction.commit()
         emphasize(animated: false,fadeColor: fadeColor)
         window?.invalidateCursorRects(for: self)
-        let mode = selectionHue == .green ? "仅 JPEG" : selectionHue == .yellow ? "仅 RAW" : "JPEG + RAW"
+        let mode = selectionHue == .blue ? "视频" : selectionHue == .green ? "仅 JPEG" : selectionHue == .yellow ? "仅 RAW" : "JPEG + RAW"
         let name = URL(fileURLWithPath: entry.id).lastPathComponent
         let burst = burstCount > 1 ? (burstFrame.map { " · 连拍第 \($0) 张，共 \(burstCount) 张" } ?? " · 已折叠，连拍 \(burstCount) 张") : ""
         let action = burstFrame == nil ? "展开本组连拍" : "折叠本组连拍"

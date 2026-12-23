@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import AppKit
 import QuartzCore
@@ -254,6 +255,47 @@ import ImageIO
         try check(fm.fileExists(atPath: mirror.path + relative) && model.poolPhotos.count == 1, "Cmd-Z restores the shadow pool")
         print("PASS macOS shadow creation, duplicate filenames, directory browsing, W restore and whole-pool undo")
         print(String(format: "PASS project/WASD: loading, auto inventory, organize, persistent projects, context, A/D, W/S immediate advance %.3f ms, pool review/restore, RAW-only, Cmd-Z, sidebar", rejectTime))
+        if let videoDir = ProcessInfo.processInfo.environment["ZFILTER_VIDEO_TESTS"] {
+            let branch = temp.appendingPathComponent("Clips/Day 1/Unsorted")
+            try fm.createDirectory(at: branch,withIntermediateDirectories: true)
+            let presets = try VideoLUT.presets.map(VideoLUT.read)
+            try check(presets.count >= 16, "bundled video profiles")
+            let cube = temp.appendingPathComponent("test.cube")
+            try "LUT_3D_SIZE 2\n0 0 0".write(to: cube,atomically: true,encoding: .utf8)
+            try check((try? VideoLUT.read(cube)) == nil, "truncated cube rejected")
+            for name in ["sample.mp4","test.mov"] {
+                let url = branch.appendingPathComponent(name)
+                try fm.copyItem(at: URL(fileURLWithPath: videoDir).appendingPathComponent(name), to: url)
+                let asset = AVURLAsset(url: url)
+                let generator = AVAssetImageGenerator(asset: asset)
+                let raw = try await generator.image(at: .zero).image
+                generator.videoComposition = try await presets.first { $0.name.contains("N-Log") }!.composition(for: asset)
+                let graded = try await generator.image(at: .zero).image
+                try check(raw.width == graded.width && raw.dataProvider?.data != nil && !CFEqual(raw.dataProvider!.data!,graded.dataProvider!.data!), "AVFoundation LUT affected decoded pixels")
+                let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                player.isMuted = true
+                player.currentItem?.videoComposition = generator.videoComposition
+                player.play()
+                for _ in 0..<150 { if player.currentTime().seconds > 0.1 { break }; try await Task.sleep(nanoseconds: 20_000_000) }
+                player.pause()
+                try check(player.currentTime().seconds > 0.1, "video advances with LUT")
+                player.replaceCurrentItem(with: nil)
+            }
+            let clips = Model(preferences: preferences,journal: temp.appendingPathComponent("video-trash.json"))
+            clips.open(temp.appendingPathComponent("Clips").path); try await settle(clips)
+            clips.browseFolder(clips.root+"/Day 1")
+            try check(clips.viewingVideo && clips.photos.count == 2 && clips.activePhotos.isEmpty, "nested video auto scope")
+            let first = clips.currentPath!
+            clips.reject(stage:true); try await settle(clips)
+            try check(clips.photos.count == 1 && clips.poolVideos.count == 1 && clips.counts["video"] == 1, "video W")
+            await clips.scan(); clips.switchPool(true)
+            try check(clips.photos.count == 1, "video survives pool rescan")
+            clips.returnFromPool(); try await settle(clips)
+            clips.switchPool(false)
+            try check(clips.photos.count == 2 && fm.fileExists(atPath: first), "video restore")
+            clips.deleteMode = "JPEG + RAW"
+            print("PASS H264 + HEVC playback, LUT pixels, subfolders, W, pool rescan and restore")
+        }
         let selectedParent = temp.appendingPathComponent("scope-parent")
         let selectedChild = selectedParent.appendingPathComponent("selected-child")
         try fm.createDirectory(at: selectedParent, withIntermediateDirectories: true)

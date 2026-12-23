@@ -419,7 +419,7 @@ def classify_file(path: Path) -> str:
 def is_shadow_directory(path: Path) -> bool:
     # These are the generated D-prefixed category names, not arbitrary words
     # such as Drawings that happen to start with the same lowercase letters.
-    return path.name.startswith(("DJpg", "DRaw", "DJpeg", "DJPEG"))
+    return path.name == "DVideo-ZFilter" or path.name.startswith(("DJpg", "DRaw", "DJpeg", "DJPEG"))
 
 
 def is_mirror_directory(path: Path) -> bool:

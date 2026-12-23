@@ -3,8 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 APP="$PWD/build/ZFilter.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-xcrun swiftc -swift-version 5 -O -target arm64-apple-macos26.0 -parse-as-library GUI/Filter.swift GUI/Operations.swift GUI/ImageViewer.swift GUI/MediaDecoder.swift GUI/Histogram.swift GUI/FocusMetadata.swift GUI/NikonLensDistance.swift GUI/BurstMetadata.swift GUI/Filmstrip.swift GUI/Appearance.swift GUI/SelfTest.swift -o "$APP/Contents/MacOS/ZFilter"
+xcrun swiftc -swift-version 5 -O -target arm64-apple-macos26.0 -parse-as-library GUI/Filter.swift GUI/Operations.swift GUI/ImageViewer.swift GUI/MediaDecoder.swift GUI/Video.swift GUI/Histogram.swift GUI/FocusMetadata.swift GUI/NikonLensDistance.swift GUI/BurstMetadata.swift GUI/Filmstrip.swift GUI/Appearance.swift GUI/SelfTest.swift -o "$APP/Contents/MacOS/ZFilter"
 cp nikonfilter.py GUI/filter_bridge.py "$APP/Contents/Resources/"
+ditto LUTs "$APP/Contents/Resources/LUTs"
 xcrun swift GUI/DrawIcon.swift "$PWD/build"
 cp build/AppIcon.png build/AppIcon.pdf "$APP/Contents/Resources/"
 iconutil -c icns build/ZFilter.iconset -o "$APP/Contents/Resources/ZFilter.icns"
@@ -16,8 +17,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>studio.archicyan.filter</string>
 <key>CFBundleName</key><string>ZFilter</string>
 <key>CFBundleDisplayName</key><string>ZFilter</string>
-<key>CFBundleVersion</key><string>25</string>
-<key>CFBundleShortVersionString</key><string>1.11.0</string>
+<key>CFBundleVersion</key><string>26</string>
+<key>CFBundleShortVersionString</key><string>1.12.0</string>
 <key>CFBundleIconFile</key><string>ZFilter.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>

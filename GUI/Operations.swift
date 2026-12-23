@@ -2,7 +2,7 @@ import Foundation
 import AppKit
 import Darwin
 
-func isShadowName(_ name: String) -> Bool { ["DJpg", "DRaw", "DJpeg", "DJPEG"].contains { name.hasPrefix($0) } }
+func isShadowName(_ name: String) -> Bool { name == "DVideo-ZFilter" || ["DJpg", "DRaw", "DJpeg", "DJPEG"].contains { name.hasPrefix($0) } }
 
 struct ShadowPool: Codable, Equatable {
     let path: String
@@ -121,6 +121,9 @@ enum FileActions {
         let file = URL(fileURLWithPath: path).standardizedFileURL
         let base = URL(fileURLWithPath: root).standardizedFileURL
         guard file.path.hasPrefix(base.path + "/"), file.resolvingSymlinksInPath().path.hasPrefix(base.resolvingSymlinksInPath().path + "/"), !file.path.dropFirst(base.path.count+1).split(separator: "/").dropLast().contains(where: { isShadowName(String($0)) }) else { throw failure("文件不在正式池中") }
+        if VideoMedia.isVideo(path) {
+            return base.appendingPathComponent("DVideo-ZFilter").appendingPathComponent(String(file.path.dropFirst(base.path.count + 1)))
+        }
         var parent = file.deletingLastPathComponent()
         while parent.path != base.path && parent.path.hasPrefix(base.path + "/") {
             let name = parent.lastPathComponent.lowercased()
@@ -207,7 +210,8 @@ enum FileActions {
             guard let folder = parts.indices.dropLast().first(where: { isShadowName(parts[$0]) }) else {
                 throw failure("找不到待删文件的恢复目录：\(path)")
             }
-            parts[folder].removeFirst()
+            if parts[folder] == "DVideo-ZFilter" { parts.remove(at: folder) }
+            else { parts[folder].removeFirst() }
             let destination = parts.reduce(base) { $0.appendingPathComponent($1) }
             selected.append(TrashEntry(original: destination.path, trash: path))
         }

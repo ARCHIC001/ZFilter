@@ -23,13 +23,16 @@ struct Photo: Codable, Identifiable, Equatable {
     var source: String
     var jpegBytes: Int64? = nil
     var rawBytes: Int64? = nil
-    var id: String { jpeg.isEmpty ? raw ?? "" : jpeg }
+    var video: String? = nil
+    var videoBytes: Int64? = nil
+    var id: String { video ?? (jpeg.isEmpty ? raw ?? "" : jpeg) }
     var name: String { URL(fileURLWithPath: id).lastPathComponent }
 }
 struct RunRecord: Codable, Identifiable {
     var id: String; var timestamp: String; var mode: String; var moved: Int; var path: String
 }
 struct Library: Codable {
+    var videos: [Photo]?; var poolVideos: [Photo]?
     var rawPhotos: [Photo]?; var poolRawPhotos: [Photo]?
     var poolDirectories: [String]?
     var shadowPool: ShadowPool?
@@ -63,6 +66,9 @@ enum ProjectReadState { case ready, loading, failed }
 @MainActor final class Model: ObservableObject {
     @Published var root = ""
     @Published private(set) var projectReadState: ProjectReadState = .ready
+    @Published var videos: [Photo] = []
+    @Published var poolVideos: [Photo] = []
+    @Published var videoLUT = VideoLUT.original
     @Published var activePhotos: [Photo] = []
     @Published var activeRawPhotos: [Photo] = []
     @Published var poolPhotos: [Photo] = []
@@ -82,7 +88,7 @@ enum ProjectReadState { case ready, loading, failed }
     var photos: [Photo] { visiblePhotos(pool: showPool) }
     func visiblePhotos(pool: Bool,scope: String? = nil) -> [Photo] {
         let rows = scopedPhotos(pool: pool, scope: scope)
-        guard burstsCollapsed || !burstOverrides.isEmpty, !burstIDs.isEmpty else { return rows }
+        guard (scope ?? deleteMode) != "视频", burstsCollapsed || !burstOverrides.isEmpty, !burstIDs.isEmpty else { return rows }
         let raw = (scope ?? deleteMode) == "仅 RAW"
         return BurstMetadata.collapsed(rows, ids: burstIDs, isCollapsed: isBurstCollapsed, preferred: { id in
             raw ? burstRepresentatives[id]?.raw : burstRepresentatives[id]?.jpeg
@@ -90,13 +96,13 @@ enum ProjectReadState { case ready, loading, failed }
     }
     func scopedPhotos(pool: Bool, scope: String? = nil) -> [Photo] {
         let scope = scope ?? deleteMode
-        let rows = scope == "仅 RAW" ? (pool ? poolRawPhotos : activeRawPhotos) : (pool ? poolPhotos : activePhotos)
+        let rows = scope == "视频" ? (pool ? poolVideos : videos) : scope == "仅 RAW" ? (pool ? poolRawPhotos : activeRawPhotos) : (pool ? poolPhotos : activePhotos)
         let folder = selectedFolders[pool].map { $0 + "/" }
         if folder == nil && scope != "JPEG + RAW" { return rows }
         return rows.filter { photo in
             if scope == "JPEG + RAW" && (photo.raw == nil || photo.status != "已配对") { return false }
             guard let folder else { return true }
-            return (scope == "仅 RAW" ? photo.raw ?? "" : photo.jpeg).hasPrefix(folder)
+            return (scope == "仅 RAW" ? photo.raw ?? "" : photo.id).hasPrefix(folder)
         }
     }
     var currentFolderTitle: String { selectedFolders[showPool].map { ($0 as NSString).lastPathComponent } ?? "全部文件夹" }
@@ -108,10 +114,19 @@ enum ProjectReadState { case ready, loading, failed }
         filmstripDepartures = []
         prefetch()
     }
-    func displayPath(_ photo: Photo) -> String { deleteMode == "仅 RAW" ? photo.raw ?? "" : photo.jpeg }
+    func displayPath(_ photo: Photo) -> String { deleteMode == "仅 RAW" ? photo.raw ?? "" : photo.id }
+    var viewingVideo: Bool { deleteMode == "视频" }
+    func browseFolder(_ path: String?) {
+        guard !working else { return }
+        selectFolder(path)
+        if photos.isEmpty, let available = ["仅 JPEG","仅 RAW","视频"].first(where: { (scope: String) in !scopedPhotos(pool: showPool, scope: scope).isEmpty }) {
+            deleteMode = available
+        }
+        page = 1
+    }
     var currentPath: String? { current.map(displayPath) }
     var viewingRAW: Bool { deleteMode == "仅 RAW" }
-    var viewingLabel: String { viewingRAW ? "RAW" : deleteMode == "仅 JPEG" ? "JPEG" : "JPEG + RAW · 已配对" }
+    var viewingLabel: String { viewingVideo ? "视频" : viewingRAW ? "RAW" : deleteMode == "仅 JPEG" ? "JPEG" : "JPEG + RAW · 已配对" }
     @Published var history: [RunRecord] = []
     @Published var index = 0
     @Published var page = 0
@@ -209,7 +224,7 @@ enum ProjectReadState { case ready, loading, failed }
         projectSort = ProjectSort(rawValue: preferences.string(forKey: "projectSort") ?? "") ?? .added
         projectSortDescending = preferences.bool(forKey: "projectSortDescending")
         filmstripVisible = preferences.object(forKey: "filmstripVisible") as? Bool ?? true
-        if let saved = preferences.string(forKey: "deleteMode"),["仅 JPEG","仅 RAW","JPEG + RAW"].contains(saved) { deleteMode = saved }
+        if let saved = preferences.string(forKey: "deleteMode"),["仅 JPEG","仅 RAW","JPEG + RAW","视频"].contains(saved) { deleteMode = saved }
         trash = (try? FileActions.read([[TrashEntry]].self, self.journal, default: [])) ?? []
         if let data = preferences.data(forKey: "projects"), let saved = try? JSONDecoder().decode([Project].self, from: data) { projects = saved }
         else { projects = (preferences.stringArray(forKey: "recentFolders") ?? []).map { Project(root: $0, counts: [:], formats: [:], organized: false, updated: "") } }
@@ -286,7 +301,7 @@ enum ProjectReadState { case ready, loading, failed }
         busy = true; projectReadState = .loading; status = "正在读取素材、统计格式并验证配对…"
         focusTracking = false; viewportLabel = "适应窗口"; filmstripDepartures = []; poolSelections = [:]; resetBursts()
         root = URL(fileURLWithPath: path).resolvingSymlinksInPath().path; preview = [:]; activePhotos = []; activeRawPhotos = []; poolPhotos = []; poolRawPhotos = []; poolBatches = []; counts = [:]; sizes = [:]; mediaCount = 0; formats = [:]; history = []; index = 0; departed = []; poolDeparted = []; showPool = false; organized = false; pendingFiles = 0; error = nil; previewTask?.cancel()
-        poolDirectories = []; shadowPool = nil; activeFolders = []; poolFolders = []; selectedFolders = [:]
+        videos = []; poolVideos = []; poolDirectories = []; shadowPool = nil; activeFolders = []; poolFolders = []; selectedFolders = [:]
         if mode == "shadow" { mode = "normal" }
         Task { await loadLibrary() }
     }
@@ -339,6 +354,7 @@ enum ProjectReadState { case ready, loading, failed }
         let lib = try JSONDecoder().decode(Library.self, from: JSONSerialization.data(withJSONObject: object))
         let old = currentPath
         root = lib.root; activePhotos = lib.photos; activeRawPhotos = lib.rawPhotos ?? lib.photos.filter { $0.raw != nil }; poolPhotos = lib.poolPhotos; poolRawPhotos = lib.poolRawPhotos ?? lib.poolPhotos.filter { $0.raw != nil }; poolBatches = lib.poolBatches
+        videos = lib.videos ?? []; poolVideos = lib.poolVideos ?? []
         poolDirectories = lib.poolDirectories ?? []
         shadowPool = lib.shadowPool; activeFolders = lib.activeFolders ?? []; poolFolders = lib.poolFolders ?? []
         if projectReadState == .loading && shadowPool != nil { mode = "shadow" }
@@ -392,7 +408,7 @@ enum ProjectReadState { case ready, loading, failed }
         if path == root {
             resetBursts()
             previewTask?.cancel(); root = ""; projectReadState = .ready; activePhotos = []; activeRawPhotos = []; poolPhotos = []; poolRawPhotos = []; poolBatches = []; history = []
-            poolDirectories = []; shadowPool = nil; activeFolders = []; poolFolders = []; selectedFolders = [:]
+            videos = []; poolVideos = []; poolDirectories = []; shadowPool = nil; activeFolders = []; poolFolders = []; selectedFolders = [:]
             counts = [:]; sizes = [:]; mediaCount = 0; formats = [:]; preview = [:]; index = 0; pendingFiles = 0; organized = false
             departed = []; poolDeparted = []; showPool = false; error = nil
             status = "已移除项目记录，素材和恢复日志保留在原文件夹。"
@@ -465,7 +481,7 @@ enum ProjectReadState { case ready, loading, failed }
         let paths = Set(nearby.map { displayPath(rows[$0]) })
         ImageStore.shared.cancelPending(except: viewingRAW ? Set([currentPath].compactMap { $0 }) : paths)
         ImageStore.previews.cancelPending(except: viewingRAW ? paths : [])
-        for i in nearby {
+        for i in nearby where !viewingVideo {
             let path = displayPath(rows[i])
             if viewingRAW && ImageStore.shared.cache.object(forKey: path as NSString) != nil { continue }
             (viewingRAW ? ImageStore.previews : ImageStore.shared).load(path, prefetch: i != index)
@@ -569,10 +585,13 @@ enum ProjectReadState { case ready, loading, failed }
                 return p
             }
         }
+        if pool { poolVideos.removeAll { paths.contains($0.id) } }
+        else { videos.removeAll { paths.contains($0.id) } }
         if pool { poolPhotos = removing(poolPhotos,raw: false); poolRawPhotos = removing(poolRawPhotos,raw: true) }
         else { activePhotos = removing(activePhotos,raw: false); activeRawPhotos = removing(activeRawPhotos,raw: true) }
     }
     func selectedPaths(_ photo: Photo) -> [String] {
+        if let video = photo.video { return [video] }
         if viewingRAW { return [photo.raw].compactMap { $0 } }
         return deleteMode == "仅 JPEG" ? [photo.jpeg] : [photo.jpeg,photo.raw].compactMap { $0 }.filter { !$0.isEmpty }
     }
@@ -621,6 +640,10 @@ enum ProjectReadState { case ready, loading, failed }
                         burstIDs[entry.trash] = burstIDs[entry.original]
                         if scannedBurstPaths.contains(entry.original) { scannedBurstPaths.insert(entry.trash) }
                     }
+                    if photo.video != nil, let entry = batch.entries.first {
+                        staged.video = entry.trash
+                        poolVideos.append(staged)
+                    }
                     staged.status = staged.jpeg.isEmpty ? "仅 RAW" : staged.raw == nil ? "仅 JPEG" : "已配对"
                     staged.source = "待删池 · 原始配对"
                     if !staged.jpeg.isEmpty { poolPhotos.append(staged) }; if staged.raw != nil { poolRawPhotos.append(staged) }
@@ -631,9 +654,9 @@ enum ProjectReadState { case ready, loading, failed }
                     status = "已出局 → 废纸篓 · \(count) 个文件 · ⌘Z 撤回"
                 }
                 for path in paths {
-                    let bytes = path == photo.jpeg ? (photo.jpegBytes ?? 0) : (photo.rawBytes ?? 0)
+                    let bytes = photo.videoBytes ?? (path == photo.jpeg ? (photo.jpegBytes ?? 0) : (photo.rawBytes ?? 0))
                     if !wasPool {
-                        let category = path == photo.jpeg ? "jpg" : "raw"
+                        let category = photo.video != nil ? "video" : path == photo.jpeg ? "jpg" : "raw"
                         sizes[category] = max(0, (sizes[category] ?? 0)-bytes)
                         sizes["active"] = max(0, (sizes["active"] ?? 0)-bytes)
                     }
@@ -644,7 +667,7 @@ enum ProjectReadState { case ready, loading, failed }
                         sizes["media"] = max(0, (sizes["media"] ?? 0)-bytes)
                         mediaCount = max(0, mediaCount-1)
                     }
-                    let key = path == photo.jpeg ? "jpg" : "raw"
+                    let key = photo.video != nil ? "video" : path == photo.jpeg ? "jpg" : "raw"
                     if !wasPool { counts[key] = max(0, (counts[key] ?? 0)-1); let ext = URL(fileURLWithPath: path).pathExtension.uppercased(); formats[ext] = max(0, (formats[ext] ?? 0)-1) }
                 }
                 paired = activePhotos.filter { $0.raw != nil }.count; orphanRaw = activeRawPhotos.filter { $0.jpeg.isEmpty }.count; saveProject()
@@ -693,6 +716,10 @@ enum ProjectReadState { case ready, loading, failed }
         guard !busy, !selectingFolder, !modifiers.contains(.control), !modifiers.contains(.option) else { return false }
         if modifiers.contains(.command) { if code == 6 { restore(); return true }; return false }
         guard page == 1 else { return false }
+        if viewingVideo {
+            if code == 49 { NotificationCenter.default.post(name: .videoToggle, object: currentPath); return true }
+            if [29,82,31,43,42,95,11,3].contains(code) { return false }
+        }
         if ["、", "，", ","].contains(characters ?? "") {
             fitCurrent(); return true
         }
@@ -743,6 +770,7 @@ struct ContentView: View {
     @State private var editedDate = Date()
     @State private var confirmUndo = false
     @State private var deletingPool: PoolRemoval?
+    @State private var expandedProject: String?
     @State private var choosingFolder = false
     @State private var folderRowsHeight: CGFloat?
     var observeFolderPicker: ((CGRect, Binding<Bool>) -> Void)? = nil
@@ -884,10 +912,34 @@ struct ContentView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(m.displayedProjects) { project in projectRow(project) }
+                    ForEach(m.displayedProjects) { project in
+                        DisclosureGroup(isExpanded: Binding(get: { expandedProject == project.root && m.root == project.root }, set: { open in
+                            expandedProject = open ? project.root : nil
+                            if open && m.root != project.root { m.open(project.root) }
+                        })) {
+                            if m.root == project.root {
+                                if m.projectReadState == .loading { ProgressView().controlSize(.small) }
+                                else {
+                                    sidebarFolder(nil)
+                                    OutlineGroup(PhotoFolder.tree(m.showPool ? m.poolFolders : m.activeFolders),children: \.children) { folder in
+                                        sidebarFolder(folder)
+                                    }.id(m.showPool)
+                                }
+                            }
+                        } label: { projectRow(project) }
+                    }
                 }
             }
         }.padding(.horizontal, m.collapsed ? 0 : 12)
+    }
+    func sidebarFolder(_ folder: PhotoFolder?) -> some View {
+        let selected = m.selectedFolders[m.showPool] == folder?.id
+        return Button { m.browseFolder(folder?.id) } label: {
+            Label(folder?.name ?? (m.showPool ? "整个待删池" : "全部文件夹"), systemImage: selected ? "folder.fill" : "folder")
+                .font(.system(size: 12, weight: selected ? .medium : .regular))
+                .foregroundStyle(selected ? accent : Color.secondary).lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: .infinity,alignment: .leading).padding(.vertical,5).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(m.working).help(folder?.id ?? m.root)
     }
     func projectRow(_ project: Project) -> some View {
         let connection = m.connections[project.root] ?? .checking
@@ -896,7 +948,10 @@ struct ContentView: View {
         let colors: [Color] = pinned ? [FilterPalette.blue.color.opacity(0.12),FilterPalette.cyan.color.opacity(0.08)] : [.clear,.clear]
         let state = connection.label+(selected ? " · 当前项目" : "")+(pinned ? " · 已置顶" : "")
         let detail = project.name+" · "+state+"\n"+connection.detail+"\n"+project.root
-        return Button { m.open(project.root) } label: {
+        return Button {
+            if !m.collapsed { expandedProject = project.root }
+            if selected && !m.collapsed { m.browseFolder(nil) } else { m.open(project.root) }
+        } label: {
             HStack(spacing: 10) {
                 ZStack(alignment: .bottomTrailing) {
                     Image(systemName: "folder.fill").foregroundStyle(selected ? accent : .secondary).frame(width: 24,height: 26)
@@ -1041,7 +1096,7 @@ struct ContentView: View {
                 .glassEffect(.regular.tint(color.opacity(selected ? 0.28 : 0.04)).interactive(), in: Capsule())
                 .overlay(Capsule().strokeBorder(color.opacity(selected ? 0.85 : 0.18), lineWidth: selected ? 1.5 : 0.5))
                 .shadow(color: color.opacity(selected ? 0.15 : 0),radius: 8,y: 3)
-        }.buttonStyle(.plain).disabled(m.working).accessibilityLabel(value).accessibilityValue(selected ? "当前查看及删除范围" : "未选中").help(value == "仅 RAW" ? "查看 RAW 并仅处理 RAW" : value == "仅 JPEG" ? "查看 JPEG 并仅处理 JPEG" : "仅查看已配对的 JPEG，同时处理 JPEG 与 RAW")
+        }.buttonStyle(.plain).disabled(m.working).accessibilityLabel(value).accessibilityValue(selected ? "当前查看及删除范围" : "未选中").help(value == "视频" ? "查看和处理当前视频" : value == "仅 RAW" ? "查看 RAW 并仅处理 RAW" : value == "仅 JPEG" ? "查看 JPEG 并仅处理 JPEG" : "仅查看已配对的 JPEG，同时处理 JPEG 与 RAW")
     }
     var viewer: some View {
         VStack(spacing: 0) {
@@ -1055,12 +1110,14 @@ struct ContentView: View {
                             VStack(spacing: 12) { ProgressView(); Text("正在删除待删池…").font(.headline) }
                         } else if m.projectReadState != .ready {
                             projectReadPlaceholder
+                        } else if let path = m.current?.video {
+                            VideoCanvas(path: path, lut: m.videoLUT).id(path)
                         } else if let p = m.current {
                             ImageCanvas(path: m.displayPath(p),raw: m.viewingRAW ? nil : p.raw,focusTracking: m.focusTracking,showsFocusBox: m.showsFocusBox,onMessage: { m.status = $0 },onFocusTrackingChange: { if m.focusTracking != $0 { m.focusTracking = $0 } },onViewportChange: { if m.viewportLabel != $0 { m.viewportLabel = $0 } })
                         } else {
                             VStack(spacing: 16) {
                                 Image(systemName: "photo.on.rectangle.angled").font(.system(size: 36,weight: .light)).foregroundStyle(.secondary)
-                                Text(m.root.isEmpty ? "打开影像项目" : m.deleteMode == "JPEG + RAW" ? "当前范围没有已配对的 JPEG" : m.viewingRAW ? "当前范围没有 RAW" : "当前范围没有 JPEG").font(.system(size: 20,weight: .medium))
+                                Text(m.root.isEmpty ? "打开影像项目" : m.viewingVideo ? "当前范围没有视频" : m.deleteMode == "JPEG + RAW" ? "当前范围没有已配对的 JPEG" : m.viewingRAW ? "当前范围没有 RAW" : "当前范围没有 JPEG").font(.system(size: 20,weight: .medium))
                                 if !m.root.isEmpty { Text("可在下方切换查看范围").font(.system(size: 12)).foregroundStyle(.secondary) }
                                 Button("打开文件夹",action: m.choose).buttonStyle(.glass)
                             }
@@ -1081,12 +1138,18 @@ struct ContentView: View {
     func photoInspector(_ p: Photo) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Text("照片信息").font(.system(size: 12,weight: .semibold)); Spacer()
+                Text(m.viewingVideo ? "视频信息" : "照片信息").font(.system(size: 12,weight: .semibold)); Spacer()
                 Button { m.exif = false } label: { Image(systemName: "xmark") }.buttonStyle(ViewerToolStyle()).accessibilityLabel("关闭照片信息")
             }.padding(.leading,14).padding(.trailing,5).padding(.vertical,3)
             Divider()
             ScrollView {
                 VStack(alignment: .leading,spacing: 9) {
+                    if let video = p.video {
+                        Text(p.name).font(.headline).textSelection(.enabled)
+                        fileSizeRow("视频体积",present: true,bytes: p.videoBytes)
+                        VideoDetails(path: video).id(video)
+                        Text("预览 LUT · " + m.videoLUT.name).font(.caption)
+                    } else {
                     ExifRows(path: m.displayPath(p), companion: m.viewingRAW ? (p.jpeg.isEmpty ? nil : p.jpeg) : p.raw).id(m.displayPath(p))
                     HStack { Text("当前视图").foregroundStyle(.secondary); Spacer(); Text(m.viewportLabel) }.font(.system(size: 11))
                     Divider()
@@ -1100,6 +1163,7 @@ struct ContentView: View {
                     HStack { Text("配对状态").foregroundStyle(.secondary); Spacer(); Text(p.status) }.font(.system(size: 11))
                     if !p.source.isEmpty { Text("验证依据 · " + p.source).font(.system(size: 10)).foregroundStyle(.secondary) }
                     Text(m.viewingRAW ? (p.jpeg.isEmpty ? "此 RAW 没有经过验证的 JPEG 配对" : "JPEG · "+URL(fileURLWithPath: p.jpeg).lastPathComponent) : (p.raw.map { "RAW · " + URL(fileURLWithPath: $0).lastPathComponent } ?? "此 JPEG 没有经过验证的 RAW 配对")).font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
                     Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: m.displayPath(p))]) }.font(.system(size: 11)).buttonStyle(.plain)
                 }.padding(12)
             }.scrollIndicators(.automatic)
@@ -1122,6 +1186,7 @@ struct ContentView: View {
                     modeButton("仅 JPEG","仅 JPEG",.green)
                     modeButton("仅 RAW","仅 RAW",.yellow)
                     modeButton("JPEG+RAW","JPEG + RAW",.red)
+                    modeButton("视频","视频",.blue)
                 }
             }
             Spacer(minLength: 0)
@@ -1168,7 +1233,7 @@ struct ContentView: View {
         VStack(alignment: .leading,spacing: 5) {
             Text(m.currentPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "沉浸选片")
                 .font(.system(size: 14,weight: .medium)).lineLimit(1).truncationMode(.middle)
-            Text((m.currentProjectOffline ? "项目离线 · " : m.viewingLabel+" · ")+m.viewportLabel)
+            Text((m.currentProjectOffline ? "项目离线 · " : m.viewingLabel+" · ")+(m.viewingVideo ? m.videoLUT.name : m.viewportLabel))
                 .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
         }.frame(minWidth: 100, idealWidth: 132, maxWidth: .infinity, alignment: .leading)
     }
@@ -1182,22 +1247,27 @@ struct ContentView: View {
     }
     var viewerActionTools: some View {
         HStack(spacing: 2) {
+            if m.viewingVideo {
+                VideoLUTMenu(lut: $m.videoLUT)
+            } else {
             Button { m.focusCurrent() } label: { Image(systemName: "viewfinder") }.buttonStyle(ViewerToolStyle(active: m.focusTracking)).help("对焦点 / 中心兜底 100%，切图保持 · 0 / O").accessibilityLabel("对焦点放大").accessibilityValue(m.focusTracking ? "切图保持" : "未开启")
             Button { m.fitCurrent() } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }.help("适应窗口，退出对焦点保持 · 、").accessibilityLabel("缩小至适应窗口")
             Button { m.showsFocusBox.toggle() } label: { Image(systemName: "scope") }
                 .buttonStyle(ViewerToolStyle(active: m.showsFocusBox))
                 .accessibilityLabel("显示绿色对焦框").accessibilityValue(m.showsFocusBox ? "已开启" : "已关闭")
                 .help("显示或隐藏相机记录的对焦框 · F")
+            }
             Divider().frame(height: 16).padding(.horizontal,4)
             Button { m.toggleFilmstrip() } label: { Image(systemName: "rectangle.split.3x1") }.buttonStyle(ViewerToolStyle(active: m.filmstripVisible)).help("显示或隐藏缩略图预览条 · T").accessibilityLabel("缩略图预览条").accessibilityValue(m.filmstripVisible ? "已开启" : "已关闭")
-            Button(action: m.toggleBursts) {
+            if !m.viewingVideo { Button(action: m.toggleBursts) {
                 if m.scanningBursts { ProgressView().controlSize(.mini) }
                 else { Image(systemName: m.burstsCollapsed ? "square.stack.fill" : "square.stack") }
             }.buttonStyle(ViewerToolStyle(active: m.burstsCollapsed))
                 .disabled(m.root.isEmpty || m.working || m.scanningBursts || m.currentProjectOffline)
                 .accessibilityLabel(m.burstsCollapsed ? "展开全部连拍" : "折叠全部连拍")
                 .help(m.burstsCollapsed ? "展开全部连拍 · B" : "折叠全部连拍 · B。文件操作只作用于当前照片。")
-            Button { m.exif.toggle() } label: { Image(systemName: "info.circle") }.buttonStyle(ViewerToolStyle(active: m.exif)).help("照片信息 · I").accessibilityLabel("照片信息")
+            }
+            Button { m.exif.toggle() } label: { Image(systemName: "info.circle") }.buttonStyle(ViewerToolStyle(active: m.exif)).help(m.viewingVideo ? "视频信息 · I" : "照片信息 · I").accessibilityLabel(m.viewingVideo ? "视频信息" : "照片信息")
             Button { m.immersive.toggle() } label: { Image(systemName: m.immersive ? "sidebar.left" : "arrow.up.left.and.arrow.down.right") }.buttonStyle(ViewerToolStyle(active: m.immersive)).help("沉浸模式 · Tab")
             Button { NSApp.keyWindow?.toggleFullScreen(nil) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right.square") }.help("全屏 · Control Command F")
             Button { Task { await m.scan() } } label: { Image(systemName: "arrow.clockwise") }.disabled(m.busy).help("刷新配对")
