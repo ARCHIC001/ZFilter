@@ -266,6 +266,7 @@ def test_workflow(base, raw, screenshot):
         ui.remove_project(ui.projects[0])
         assert not ui.projects and jpg.exists() and nef.exists()
         check_shadow_project(ui,base,jpg,nef)
+        check_video(ui,base)
         print('PASS: Windows UI, Unicode project, travel dry run, organize, paired JPEG, RAW scope, focus, scrub, W/S, restore, undo')
     finally:
         for pool in ui.tasks.pools.values():
@@ -318,6 +319,57 @@ def check_shadow_project(ui, base, jpg, nef):
     wait_for(lambda: not ui.busy and bool(ui.library),'reopen shadow project')
     assert ui.mode_buttons.checkedId() == 3 and ui.library['shadowPool']['path'] == str(mirror)
     print('PASS: travel folder tree, shadow initialization, nested duplicate names, scoped W, restored sibling, persistent mode')
+
+
+def check_video(ui,base):
+    import av
+    from windows.video import read_lut
+    root = base.resolve() / 'video'
+    folder = root / '旅行' / '第一天'
+    folder.mkdir(parents=True)
+    clip = folder/'片段.mp4'
+    with av.open(str(clip),'w') as movie:
+        stream = movie.add_stream('mpeg4',rate=24)
+        stream.width,stream.height,stream.pix_fmt = 320,180,'yuv420p'
+        for i in range(72):
+            frame = av.VideoFrame.from_image(Image.new('RGB',(320,180),(80+i,110,140)))
+            movie.mux(stream.encode(frame))
+        movie.mux(stream.encode())
+    original = digest(clip)
+    cube = base/'black.cube'
+    cube.write_text('LUT_3D_SIZE 2\n'+'0 0 0\n'*8)
+    assert Image.new('RGB',(1,1),'white').filter(read_lut(cube)).getpixel((0,0)) == (0,0,0)
+    ui.open_project(root)
+    wait_for(lambda: not ui.busy and bool(ui.library),'video project')
+    item = ui.project_list.currentItem().child(0)
+    assert item.text(0)=='旅行' and item.child(0).text(0)=='第一天'
+    ui.browse_item(item,0)
+    assert ui.scope==3 and Path(ui.path)==clip
+    view = ui.video_view
+    view.audio.setMuted(True)
+    wait_for(lambda: view.frame is not None and view.screen.pixmap() and not view.screen.pixmap().isNull(),'paused frame')
+    wait_for(lambda: ui.thumb_cache.get(ui.path) and not ui.thumb_cache[ui.path].isNull(),'video poster')
+    assert view.profiles.count()>=17
+    view.profiles.setCurrentIndex(1)
+    wait_for(lambda: view.lut and not view.rendering,'preset')
+    view.profiles.addItem('black',str(cube))
+    view.profiles.setCurrentIndex(view.profiles.count()-1)
+    wait_for(lambda: view.screen.pixmap().toImage().pixelColor(1,1).red()==0,'cube effect')
+    view.profiles.setCurrentIndex(0)
+    wait_for(lambda: view.screen.pixmap().toImage().pixelColor(1,1).red()>30,'bypass')
+    view.toggle()
+    wait_for(lambda: view.player.position()>100,'play video')
+    ui.cull(True)
+    wait_for(lambda: not ui.busy and len(ui.library['poolVideos'])==1,'stage video during playback')
+    ui.switch_pool(True)
+    ui.cull(True)
+    wait_for(lambda: not ui.busy and clip.exists(),'restore video')
+    assert digest(clip)==original
+    if sys.platform == 'win32':
+        fixture = Path('build/fixtures/video')
+        fixture.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(clip,fixture/'test.mp4')
+    print('PASS: project tree, play video, preset and custom cube, bypass, stage, restore original bytes')
 
 
 def test_nikon_metadata(sample):

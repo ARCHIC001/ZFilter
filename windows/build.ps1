@@ -14,7 +14,7 @@ if ($LASTEXITCODE) { throw 'ICO generation failed' }
 
 python -m PyInstaller --noconfirm --clean --windowed --onedir --name ZFilter --paths . `
     --specpath $work --workpath $work --distpath $out --icon $icon `
-    --add-data "${iconPng}:docs/images" --add-data "${symbols}:windows/icons" --collect-all rawpy `
+    --add-data "LUTs:LUTs" --add-data "${iconPng}:docs/images" --add-data "${symbols}:windows/icons" --collect-all rawpy `
     --add-binary "$codec/zfilter-raw.exe:rawcodec" `
     --add-data "$codec/LICENSE.LGPL:rawcodec" --add-data "$codec/LICENSE.CDDL:rawcodec" `
     --add-data "$codec/COPYRIGHT:rawcodec" --add-data "$codec/SOURCE.txt:rawcodec" `

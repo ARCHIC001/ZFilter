@@ -11,13 +11,15 @@ from PySide6.QtCore import QFile
 import nikonfilter as core
 from GUI.filter_bridge import create_shadow, mirror_path, scan, shadow_pool
 
-SCOPES = ("仅 JPEG", "仅 RAW", "JPEG + RAW")
+SCOPES = ("仅 JPEG", "仅 RAW", "JPEG + RAW", "视频")
 
 
 def scoped(library, scope, pool, folder=None):
     if not library:
         return []
-    if scope == SCOPES[1]:
+    if scope == SCOPES[3]:
+        photos = library.get('poolVideos' if pool else 'videos',[])
+    elif scope == SCOPES[1]:
         photos = library['poolRawPhotos' if pool else 'rawPhotos']
     else:
         photos = library['poolPhotos' if pool else 'photos']
@@ -29,6 +31,8 @@ def scoped(library, scope, pool, folder=None):
 
 
 def display_path(photo, scope):
+    if scope == SCOPES[3]:
+        return photo.get('video')
     return photo['raw'] if scope == SCOPES[1] else photo['jpeg']
 
 
@@ -44,6 +48,8 @@ def selected_paths(photo, scope):
 def without_paths(library, paths, pool):
     """Preview the removal while the filesystem worker commits and rescans."""
     result = dict(library)
+    video_key = 'poolVideos' if pool else 'videos'
+    result[video_key] = [v for v in library.get(video_key,[]) if v['video'] not in paths]
     for key, display in (('poolPhotos' if pool else 'photos','jpeg'),
                          ('poolRawPhotos' if pool else 'rawPhotos','raw')):
         rows = []
@@ -125,6 +131,8 @@ def shadow_destination(root, path, raw):
     relative = path.relative_to(root)
     if any(core.is_shadow_directory(Path(part)) for part in relative.parts[:-1]):
         raise ValueError('文件不在正式池。')
+    if path.suffix.lower() in core.VIDEO_CONTAINER_EXT:
+        return root / 'DVideo-ZFilter' / relative
     for parent in path.parents:
         if parent == root:
             break
@@ -211,7 +219,10 @@ def restore_pool(root, paths=(), all_batches=False):
         index = next((i for i, part in enumerate(parts[:-1]) if core.is_shadow_directory(Path(part))), None)
         if index is None:
             raise ValueError(f'找不到待删文件的恢复目录：{source}')
-        parts[index] = parts[index][1:]
+        if parts[index] == 'DVideo-ZFilter':
+            parts.pop(index)
+        else:
+            parts[index] = parts[index][1:]
         selected[source] = inside(root, root.joinpath(*parts))
     restore_entries(selected)
     for batch in batches:

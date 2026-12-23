@@ -15,18 +15,18 @@ from PySide6.QtWidgets import (
     QApplication, QAbstractButton, QBoxLayout, QButtonGroup, QCheckBox, QDateTimeEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
-    QStackedWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QStackedWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget,
 )
 
 import nikonfilter as core
-from windows import media, operations as ops
+from windows import media, operations as ops, video
 from windows.icon import SIZE as ICON_SIZE, fluent_icon
 from windows.viewer import Departure, Histogram, Material, PhotoView, Scrubber, Tile
 
 ICON = Path(__file__).resolve().parents[1] / 'docs/images/zfilter-icon.png'
 MODES = ('normal', 'red', 'custom', 'shadow')
 RULES = ('JPEG 照片', 'RAW 照片', '普通视频', 'NEV 与代理', 'RED / R3D 与代理')
-COLORS = ('#1dcd3a', '#ffbb10', '#fa382e')
+COLORS = ('#1dcd3a', '#ffbb10', '#fa382e', '#71a8ff')
 POOL_COLORS = ('#1dcd3a', '#ff844a')
 
 
@@ -89,7 +89,7 @@ class Tasks(QObject):
     def __init__(self, parent):
         super().__init__(parent)
         self.pools = {}
-        for category, limit in [('io',1),('decode',2),('develop',1),('thumb',2),('metadata',1),('presence',1)]:
+        for category, limit in [('io',1),('grade',1),('decode',2),('develop',1),('thumb',2),('metadata',1),('presence',1)]:
             pool = QThreadPool(self)
             pool.setMaxThreadCount(limit)
             self.pools[category] = pool
@@ -129,7 +129,7 @@ class Window(QMainWindow):
         self.busy = False
         self.load_error = False
         self.scope = self.settings.value('scope', 2, int)
-        self.scope = self.scope if 0 <= self.scope < 3 else 2
+        self.scope = self.scope if 0 <= self.scope < len(ops.SCOPES) else 2
         self.pool = False
         self.index = 0
         self.photos = []
@@ -202,11 +202,15 @@ class Window(QMainWindow):
                                   ('sort',self.sort_menu,'项目排序')]:
             project_tools.addWidget(button('',action,tip,compact=True,glyph=name))
         sidebar.addLayout(project_tools)
-        self.project_list = QListWidget()
+        self.project_list = QTreeWidget()
+        self.project_list.setHeaderHidden(True)
+        self.project_list.setIndentation(13)
+        self.project_list.setExpandsOnDoubleClick(False)
+        self.project_list.setUniformRowHeights(True)
         self.project_list.setObjectName('projects')
         self.project_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.project_list.customContextMenuRequested.connect(self.project_menu)
-        self.project_list.itemClicked.connect(lambda item: self.open_project(item.data(Qt.ItemDataRole.UserRole)))
+        self.project_list.itemClicked.connect(self.browse_item)
         sidebar.addWidget(self.project_list, 1)
         outer.addWidget(self.sidebar)
 
@@ -215,7 +219,7 @@ class Window(QMainWindow):
         self.pages.addWidget(self.make_organizer())
         self.pages.addWidget(self.make_viewer())
         self.pages.addWidget(self.make_records())
-        shortcuts = {'Left':partial(self.step,-1), 'A':partial(self.step,-1), 'Right':partial(self.step,1), 'D':partial(self.step,1),
+        shortcuts = {'Space':self.video_view.toggle,'Left':partial(self.step,-1), 'A':partial(self.step,-1), 'Right':partial(self.step,1), 'D':partial(self.step,1),
                      'W':partial(self.cull,True), 'S':partial(self.cull,False), 'Delete':partial(self.cull,False),
                      'Ctrl+Z':self.restore_delete,'Ctrl+O':self.choose,'Ctrl+R':self.rescan,
                      '0':self.photo_view.focus_zoom,'O':self.photo_view.focus_zoom,',':self.photo_view.fit_window,
@@ -406,6 +410,8 @@ class Window(QMainWindow):
         empty_layout.addWidget(self.placeholder,0,Qt.AlignmentFlag.AlignCenter)
         empty_layout.addWidget(self.spinner,0,Qt.AlignmentFlag.AlignCenter)
         self.canvas.addWidget(empty)
+        self.video_view = video.VideoView(self.tasks,self.report)
+        self.canvas.addWidget(self.video_view)
         image_column.addWidget(self.canvas,1)
         self.filmstrip = Material()
         strip = QVBoxLayout(self.filmstrip)
@@ -435,7 +441,8 @@ class Window(QMainWindow):
         self.inspector.setFixedWidth(273)
         panel = QVBoxLayout(self.inspector)
         panel.setContentsMargins(12,10,12,10)
-        panel.addWidget(label('照片信息','section'))
+        self.info_title = label('照片信息','section')
+        panel.addWidget(self.info_title)
         inspector_scroll = QScrollArea()
         inspector_scroll.setFrameShape(QFrame.Shape.NoFrame)
         inspector_scroll.setWidgetResizable(True)
@@ -443,7 +450,8 @@ class Window(QMainWindow):
         detail = QVBoxLayout(details)
         detail.setContentsMargins(0,2,3,0)
         chart = QHBoxLayout()
-        chart.addWidget(label('RGB / 亮度直方图','muted'),1)
+        self.chart_title = label('RGB / 亮度直方图','muted')
+        chart.addWidget(self.chart_title,1)
         self.chart_mode = button('对数',self.change_histogram,compact=True)
         chart.addWidget(self.chart_mode)
         detail.addLayout(chart)
@@ -455,9 +463,11 @@ class Window(QMainWindow):
         detail.addWidget(self.histogram_caption)
         self.exif = QFormLayout()
         self.exif.setContentsMargins(0,6,0,0)
-        detail.addWidget(label('拍摄信息','section'))
+        self.shot_title = label('拍摄信息','section')
+        detail.addWidget(self.shot_title)
         detail.addLayout(self.exif)
-        detail.addWidget(label('文件与配对','section'))
+        self.file_title = label('文件与配对','section')
+        detail.addWidget(self.file_title)
         self.file_details = QFormLayout()
         detail.addLayout(self.file_details)
         self.reveal_button = button('在文件管理器中显示', self.reveal_photo)
@@ -529,6 +539,9 @@ class Window(QMainWindow):
         return 'normal' if mode == 'shadow' else mode, [str(i) for i,c in enumerate(self.rule_checks,1) if c.isChecked()], self.travel.isChecked()
 
     def show_page(self, page):
+        if page != 1 and self.scope == 3:
+            self.video_view.clear()
+            self.loading_path = None
         self.pages.setCurrentIndex(page)
         for i, tab in enumerate(self.nav):
             tab.setChecked(page == i)
@@ -636,6 +649,10 @@ class Window(QMainWindow):
             QTreeWidget#folderTree::item:hover {{background:{c};}}
             QTreeWidget#folderTree::item:selected {{background:{active_tool};color:{e};}}
             QScrollArea,QScrollArea>QWidget>QWidget {{background:transparent;}}
+            QTreeWidget#projects {{background:transparent;border:0;outline:0;}}
+            QTreeWidget#projects::item {{height:32px;border-radius:6px;}}
+            QTreeWidget#projects::item:hover {{background:{c};}}
+            QTreeWidget#projects::item:selected {{background:{active_tool};color:{e};}}
             QListWidget {{background:transparent;border:0;outline:0;}}
             QListWidget::item {{min-height:43px;border-radius:7px;padding:3px;}}
             QListWidget::item:hover {{background:{c};}}
@@ -715,6 +732,23 @@ class Window(QMainWindow):
         self.save_projects()
         self.refresh_projects()
 
+    def browse_item(self,item,column):
+        if self.busy:
+            return
+        path = item.data(0,Qt.ItemDataRole.UserRole)
+        if not item.parent() and (path != str(self.root) or not self.library):
+            self.open_project(path)
+            return
+        folder = Path(path) if item.parent() else None
+        if not ops.scoped(self.library,self.scope_name,self.pool,folder):
+            for i in (0,1,3):
+                if ops.scoped(self.library,ops.SCOPES[i],self.pool,folder):
+                    self.scope = i
+                    break
+        self.select_folder(folder)
+        if self.pages.currentIndex()!=1:
+            self.show_page(1)
+
     def refresh_projects(self):
         if not hasattr(self,'project_list'):
             return
@@ -732,24 +766,43 @@ class Window(QMainWindow):
                    'size':lambda p: p.get('size',-1)}.get(order)
             if key:
                 ordinary.sort(key=key,reverse=descending)
+        expanded = set()
+        iterator = QTreeWidgetItemIterator(self.project_list)
+        while item := iterator.value():
+            if item.isExpanded():
+                expanded.add(item.data(0,Qt.ItemDataRole.UserRole))
+            iterator += 1
         self.project_list.clear()
+        self.project_list.setRootIsDecorated(not self.collapsed)
         for project in pinned+ordinary:
             path = project['path']
             title = Path(path).name or path
             active = self.root is not None and path == str(self.root)
-            item = QListWidgetItem(('⤒  ' if project.get('pinned') else '') + title if not self.collapsed else '')
-            item.setData(Qt.ItemDataRole.UserRole,path)
-            item.setIcon(folder_icon(self.presence.get(path,False),active))
+            item = QTreeWidgetItem([('⤒  ' if project.get('pinned') else '') + title if not self.collapsed else ''])
+            item.setData(0,Qt.ItemDataRole.UserRole,path)
+            item.setIcon(0,folder_icon(self.presence.get(path,False),active))
             online = '在线' if self.presence.get(path) else '离线'
-            item.setToolTip(f'{title} · {online} · {project.get("count",0)} 个素材 · {byte_text(project.get("size"))}\n{path}')
+            item.setToolTip(0,f'{title} · {online} · {project.get("count",0)} 个素材 · {byte_text(project.get("size"))}\n{path}')
             if project.get('pinned'):
                 gradient = QLinearGradient(0,0,185,35)
                 gradient.setColorAt(0,QColor(52,130,255,80))
                 gradient.setColorAt(1,QColor(107,230,179,35))
-                item.setBackground(QBrush(gradient))
-            self.project_list.addItem(item)
+                item.setBackground(0,QBrush(gradient))
+            self.project_list.addTopLevelItem(item)
             if active:
                 self.project_list.setCurrentItem(item)
+                if self.library and not self.collapsed:
+                    nodes = {}
+                    folders = self.library['poolFolders' if self.pool else 'activeFolders']
+                    for directory in sorted(map(Path,folders),key=lambda d:(len(d.parts),str(d).casefold())):
+                        node = QTreeWidgetItem(nodes.get(directory.parent,item),[directory.name])
+                        nodes[directory] = node
+                        node.setToolTip(0,str(directory))
+                        node.setData(0,Qt.ItemDataRole.UserRole,str(directory))
+                        node.setExpanded(str(directory) in expanded)
+                        if directory == self.selected_folders.get(self.pool):
+                            self.project_list.setCurrentItem(node)
+                    item.setExpanded(True)
 
     def check_presence(self):
         if self.presence_busy or not self.projects:
@@ -791,9 +844,9 @@ class Window(QMainWindow):
 
     def project_menu(self, point):
         item = self.project_list.itemAt(point)
-        if not item:
+        if not item or item.parent():
             return
-        path = item.data(Qt.ItemDataRole.UserRole)
+        path = item.data(0,Qt.ItemDataRole.UserRole)
         project = next(p for p in self.projects if p['path'] == path)
         menu = QMenu(self)
         actions = [
@@ -1105,6 +1158,7 @@ class Window(QMainWindow):
         if not self.busy:
             self.pool_selection[self.pool] = self.photo
             self.pool = pool
+            self.refresh_projects()
             self.index = 0
             self.rebuild_album(self.pool_selection.get(pool))
 
@@ -1152,7 +1206,7 @@ class Window(QMainWindow):
                 slots[group] = len(self.photos)
             self.photos.append(photo)
         match = next((i for i,p in enumerate(self.photos) if preferred and
-                      any(preferred.get(ext) and preferred[ext]==p.get(ext) for ext in ('jpeg','raw'))),None)
+                      any(preferred.get(ext) and preferred[ext]==p.get(ext) for ext in ('jpeg','raw','video'))),None)
         self.index = match if match is not None else min(self.index,max(0,len(self.photos)-1))
         if self.pages.currentIndex()==1:
             self.update_viewer()
@@ -1215,11 +1269,14 @@ class Window(QMainWindow):
         self.folders_button.setText(self.folders_button.fontMetrics().elidedText(text,Qt.TextElideMode.ElideMiddle,158))
         self.folders_button.setToolTip(str(folder) if folder else '按文件夹树选片')
         self.folders_button.setEnabled(bool(self.library) and not self.busy)
+        for tool in (self.zoom_button,self.fit_button,self.focus_toggle,self.burst_toggle):
+            tool.setVisible(self.scope != 3)
+        self.info_toggle.setToolTip('视频信息 · I' if self.scope == 3 else '照片信息 · I')
         self.layout_viewer_header(self.viewer_header.width())
         for index, widget in enumerate(self.scope_buttons):
             active = index == self.scope
             widget.setChecked(active)
-            color = (COLORS if self.dark else ('#117b23','#855d00','#af2720'))[index]
+            color = (COLORS if self.dark else ('#117b23','#855d00','#af2720','#1951a4'))[index]
             widget.setStyleSheet(f'color:{color};' + (f'font-weight:700;border-color:{color};' if active else ''))
             widget.setEnabled(not self.busy)
         for index, widget in enumerate(self.pool_buttons):
@@ -1242,10 +1299,11 @@ class Window(QMainWindow):
         self.burst_toggle.setEnabled(not self.bursts_scanning and bool(self.library))
         self.step_label.setText(f'{self.index+1 if self.photos else 0} / {len(self.photos)}')
         if not self.path:
+            self.video_view.clear()
             self.image_generation += 1
             self.loading_path,self.frame = None,None
             text = ('正在读取影像项目…' if self.busy else '无法读取影像项目 · Ctrl+R 重试' if self.load_error
-                    else '打开影像项目 · Ctrl+O' if not self.root else ('当前范围没有 JPEG','当前范围没有 RAW','当前范围没有已配对的 JPEG')[self.scope])
+                    else '打开影像项目 · Ctrl+O' if not self.root else ('当前范围没有 JPEG','当前范围没有 RAW','当前范围没有已配对的 JPEG','当前范围没有视频')[self.scope])
             self.show_placeholder(text,self.busy)
         elif load:
             self.load_photo()
@@ -1255,6 +1313,7 @@ class Window(QMainWindow):
     def select_folder(self, folder):
         previous = self.photo
         self.selected_folders[self.pool] = folder
+        self.refresh_projects()
         self.index = 0
         self.rebuild_album(previous)
 
@@ -1319,6 +1378,13 @@ class Window(QMainWindow):
         self.frame = None
         self.tasks.pools['decode'].clear()
         self.tasks.pools['develop'].clear()
+        if self.scope == 3:
+            self.canvas.setCurrentWidget(self.video_view)
+            self.viewport_label = '空格播放 / 暂停'
+            self.video_view.load(path)
+            self.show_photo_title()
+            return
+        self.video_view.clear()
         if path in self.frame_cache:
             self.frame_cache.move_to_end(path)
             self.render_frame(self.frame_cache[path])
@@ -1379,7 +1445,7 @@ class Window(QMainWindow):
         if not visible:
             return
         color = COLORS[self.scope]
-        rail = color if self.dark else ('#117b23','#a17200','#af2720')[self.scope]
+        rail = color if self.dark else ('#117b23','#a17200','#af2720','#1951a4')[self.scope]
         if self.scrubber.property('railColor') != rail:
             self.scrubber.setProperty('railColor', rail)
             self.scrubber.setStyleSheet(f'QSlider::handle:horizontal {{background:{rail};}}')
@@ -1396,7 +1462,8 @@ class Window(QMainWindow):
             tile.update_tile(self.thumb_cache.get(path,QImage()),index,color if index==self.index else None,badge)
             if path not in self.thumb_cache and path not in self.thumb_pending and len(self.thumb_pending)<12:
                 self.thumb_pending.add(path)
-                self.tasks.submit('thumb',lambda p=path:media.thumbnail(p),partial(self.thumbnail_ready,path))
+                decode = video.poster if self.scope==3 else media.thumbnail
+                self.tasks.submit('thumb',partial(decode,path),partial(self.thumbnail_ready,path))
         self.scrubber.setMaximum(max(0,len(self.photos)-1))
         if not self.scrubber.isSliderDown():
             self.scrubber.setValue(self.index)
@@ -1422,6 +1489,15 @@ class Window(QMainWindow):
         for section in (self.exif,self.file_details):
             while section.rowCount():
                 section.removeRow(0)
+        clip = self.scope == 3
+        self.info_title.setText('视频信息' if clip else '照片信息')
+        for widget in (self.chart_title,self.chart_mode,self.histogram,self.histogram_caption,self.shot_title,self.file_title):
+            widget.setVisible(not clip)
+        if clip:
+            if self.photo:
+                self.info_row(self.file_details,'文件',Path(self.path).name)
+                self.info_row(self.file_details,'视频体积',byte_text(self.photo['videoBytes']))
+            return
         self.histogram.channels = self.frame.histogram if self.frame else None
         self.histogram.update()
         if self.frame:
@@ -1465,6 +1541,9 @@ class Window(QMainWindow):
         if self.pages.currentIndex()!=1 or not self.photo or self.busy or self.root is None:
             return
         root, photo, path, index = self.root,self.photo,self.path,self.index
+        if self.scope == 3:
+            self.video_view.clear()
+            self.loading_path = None
         paths = ops.selected_paths(photo,self.scope_name)
         pool = self.pool
         preferred = self.photos[index+1] if index+1<len(self.photos) else self.photos[index-1] if index>0 else None
@@ -1573,6 +1652,7 @@ class Window(QMainWindow):
             event.ignore()
             return
         self.preview_timer.stop()
+        self.video_view.clear()
         self.presence_timer.stop()
         self.tasks.stopping = True
         for pool in self.tasks.pools.values():
@@ -1585,6 +1665,7 @@ def main(argv=None):
     parser.add_argument('--project', type=Path)
     parser.add_argument('--viewer', action='store_true')
     parser.add_argument('--info', action='store_true')
+    parser.add_argument('--video-smoke-test',action='store_true',help=argparse.SUPPRESS)
     parser.add_argument('--package-smoke-test', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     app = QApplication([sys.argv[0]])
@@ -1597,13 +1678,24 @@ def main(argv=None):
     if args.viewer or args.package_smoke_test:
         ui.show_page(1)
     if args.package_smoke_test:
-        ui.set_scope(1)
+        ui.set_scope(3 if args.video_smoke_test else 1)
+        if args.video_smoke_test:
+            ui.video_view.audio.setMuted(True)
+            ui.video_view.profiles.setCurrentIndex(1)
     if args.info:
         ui.info_toggle.setChecked(True)
     if args.project:
         ui.open_project(args.project)
     if args.package_smoke_test:
         def check():
+            if args.video_smoke_test:
+                view = ui.video_view
+                if view.lut and view.profiles.count() >= 17 and view.frame and view.screen.pixmap() and ui.thumb_cache.get(ui.path) and not ui.thumb_cache[ui.path].isNull():
+                    if view.player.position() > 100:
+                        app.exit(0)
+                    elif not view.player.isPlaying():
+                        view.player.play()
+                return
             if ui.frame and not ui.frame.preview and ui.scope == 1 and ui.frame.image.width() > 2000:
                 app.exit(0)
         timer = QTimer(ui, interval=100)

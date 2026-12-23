@@ -62,6 +62,9 @@ jobs:
             $process = Start-Process -FilePath 'build/windows-release/ZFilter/ZFilter.exe' -ArgumentList "--package-smoke-test --project `"$sample`"" -PassThru -Wait
             if ($process.ExitCode -ne 0) { throw "Packaged ZFilter exited with code $($process.ExitCode) for $codec" }
           }
+          $sample = (Resolve-Path "build/fixtures/video").Path
+          $process = Start-Process -FilePath 'build/windows-release/ZFilter/ZFilter.exe' -ArgumentList "--package-smoke-test --video-smoke-test --project `"$sample`"" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Packaged video playback failed" }
       - uses: actions/upload-artifact@v4
         with:
           name: ZFilter-Windows-x64-preview
