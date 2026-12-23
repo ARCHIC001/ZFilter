@@ -13,32 +13,31 @@ from windows.media import to_qimage
 def read_lut(path):
     if path.stat().st_size > 32*1024**2:
         raise ValueError('LUT 文件超过 32 MB')
-    if path.suffix == '.rgb16':
-        n = 33
-        table = np.fromfile(path, dtype='<u2').astype(np.float32)/65535
-    else:
-        n, rows = 0, []
-        with path.open(encoding='utf-8-sig') as stream:
-            for line in stream:
-                fields = line.partition('#')[0].split()
-                if not fields or fields[0] == 'TITLE':
-                    continue
-                if fields[0] == 'LUT_3D_SIZE' and len(fields)==2 and not n:
-                    n = int(fields[1])
-                    if not 2 <= n <= 65:
-                        raise ValueError('支持 2–65 阶三维 LUT')
-                elif fields[0] in ('DOMAIN_MIN','DOMAIN_MAX','LUT_3D_INPUT_RANGE'):
-                    bounds = {'DOMAIN_MIN':[0]*3,'DOMAIN_MAX':[1]*3,'LUT_3D_INPUT_RANGE':[0,1]}
-                    if list(map(float,fields[1:])) != bounds[fields[0]]:
-                        raise ValueError('仅支持输入范围 0–1')
-                elif len(fields)==3 and len(rows)<n**3:
-                    rows.append(tuple(map(float,fields)))
-                else:
-                    raise ValueError('三维 .cube 格式错误')
-        table = np.asarray(rows,dtype=np.float32).ravel()
+    n, rows = 0, []
+    with path.open(encoding='utf-8-sig') as stream:
+        for line in stream:
+            fields = line.partition('#')[0].split()
+            if not fields or fields[0] in ('TITLE','BMD_TITLE'):
+                continue
+            if fields[0] in ('LUT_3D_SIZE','3DLUTSIZE') and len(fields)==2 and not n:
+                n = int(fields[1])
+                if not 2 <= n <= 65:
+                    raise ValueError('支持 2–65 阶三维 LUT')
+            elif fields[0] in ('DOMAIN_MIN','DOMAIN_MAX','LUT_3D_INPUT_RANGE'):
+                bounds = {'DOMAIN_MIN':[0]*3,'DOMAIN_MAX':[1]*3,'LUT_3D_INPUT_RANGE':[0,1]}
+                if list(map(float,fields[1:])) != bounds[fields[0]]:
+                    raise ValueError('仅支持输入范围 0–1')
+            elif len(fields)==3 and len(rows)<n**3:
+                rows.append(tuple(map(float,fields)))
+            else:
+                raise ValueError('三维 .cube 格式错误')
+    table = np.asarray(rows,dtype=np.float32).ravel()
+    if path.suffix == '.dat' and n and table.size == n**3*3:
+        # Resolve DAT varies blue fastest, Pillow varies red fastest.
+        table = table.reshape(n,n,n,3).transpose(2,1,0,3).ravel()
     if not n or table.size != n**3*3 or not np.isfinite(table).all():
         raise ValueError('LUT 数据不完整')
-    return ImageFilter.Color3DLUT(n, np.clip(table,0,1).tolist())
+    return ImageFilter.Color3DLUT(n, table.tolist())
 
 
 def poster(path):
@@ -98,7 +97,8 @@ class VideoView(QWidget):
         self.profiles = QComboBox()
         self.profiles.setMaximumWidth(208)
         self.profiles.addItem('原片 · 关闭 LUT')
-        for path in sorted((Path(__file__).resolve().parents[1]/'LUTs').glob('*.rgb16')):
+        directory = Path(__file__).resolve().parents[1]/'LUTs'
+        for path in sorted([*directory.glob('*.cube'), *directory.glob('*.dat')]):
             self.profiles.addItem(path.stem,str(path))
         self.profiles.currentIndexChanged.connect(self.select_lut)
         bar.addWidget(self.profiles)

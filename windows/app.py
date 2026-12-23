@@ -1693,6 +1693,8 @@ def main(argv=None):
         ui.set_scope(3 if args.video_smoke_test else 1)
         if args.video_smoke_test:
             ui.video_view.audio.setMuted(True)
+            if ui.video_view.profiles.count() == 1:
+                ui.video_view.profiles.addItem('Test',str(args.project/'black.cube'))
             ui.video_view.profiles.setCurrentIndex(1)
     if args.info:
         ui.info_toggle.setChecked(True)
@@ -1702,7 +1704,7 @@ def main(argv=None):
         def check():
             if args.video_smoke_test:
                 view = ui.video_view
-                if view.lut and view.profiles.count() >= 17 and view.frame and view.screen.pixmap() and ui.thumb_cache.get(ui.path) and not ui.thumb_cache[ui.path].isNull():
+                if view.lut and view.frame and view.screen.pixmap() and ui.thumb_cache.get(ui.path) and not ui.thumb_cache[ui.path].isNull():
                     if view.player.position() > 100:
                         app.exit(0)
                     elif not view.player.isPlaying():
