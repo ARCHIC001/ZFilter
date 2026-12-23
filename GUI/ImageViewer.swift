@@ -5,30 +5,63 @@ import QuartzCore
 
 final class ImageFrame {
     let image: CGImage
+    let pixelSize: NSSize
     let rows: [(String, String)]
     let recordedFocus: RecordedFocus
     let pictureControl: NikonPictureControl?
     var focus: FocusPoint? { recordedFocus.point }
     let histogram: PhotoHistogram?
-    init(_ image: CGImage, _ rows: [(String, String)], focus: RecordedFocus, pictureControl: NikonPictureControl?) {
-        self.image = image; self.rows = rows; recordedFocus = focus; self.pictureControl = pictureControl
+    init(_ decoded: MediaDecoder.Decoded, preview: Bool, focus: RecordedFocus, pictureControl: NikonPictureControl?) {
+        image = decoded.image
+        rows = metadataRows(decoded.properties)
+        recordedFocus = focus
+        self.pictureControl = pictureControl
+        // Use the same virtual canvas for the two passes, including portrait frames.
+        var size = NSSize(width: image.width, height: image.height)
+        if preview, let w = decoded.properties["PixelWidth"] as? Int,
+           let h = decoded.properties["PixelHeight"] as? Int,
+           w > 0, h > 0, w <= 100000, h <= 100000 {
+            let rotated = (decoded.properties["Orientation"] as? Int ?? 1) >= 5
+            let original = rotated ? NSSize(width: h,height: w) : NSSize(width: w,height: h)
+            if abs(original.width/original.height - size.width/size.height) < 0.025 { size = original }
+        }
+        pixelSize = size
         histogram = PhotoHistogram(image: image)
     }
 }
 final class ImageStore {
     static let shared = ImageStore()
+    static let previews = ImageStore(preview: true)
+    private let preview: Bool
+
+    // Both the canvas and the inspector subscribe to the same two cached passes.
+    @MainActor static func display(_ path: String, update: (ImageFrame?, Bool) -> Void) async {
+        if MediaDecoder.isRAW(path), shared.cache.object(forKey: path as NSString) == nil {
+            let draft: ImageFrame? = await withCheckedContinuation { c in previews.load(path) { c.resume(returning: $0) } }
+            guard !Task.isCancelled else { return }
+            if let draft, shared.cache.object(forKey: path as NSString) == nil {
+                update(draft, true)
+                try? await Task.sleep(nanoseconds: 160_000_000)
+            }
+        }
+        guard !Task.isCancelled else { return }
+        let full: ImageFrame? = await withCheckedContinuation { c in shared.load(path) { c.resume(returning: $0) } }
+        if !Task.isCancelled { update(full, false) }
+    }
     let cache = NSCache<NSString, ImageFrame>()
     let queue = OperationQueue()
     let lock = NSLock()
     var waiting: [String: [(ImageFrame?) -> Void]] = [:]
     var operations: [String: BlockOperation] = [:]
     private var operationIDs: [String: UUID] = [:]
-    init() {
+    init(preview: Bool = false) {
+        self.preview = preview
         // Keep current/previous/next 45 MP frames on this Mac without making
         // machines with less memory reserve the same amount.
         let memoryBudget = Int(min(ProcessInfo.processInfo.physicalMemory/24, UInt64(768 * 1024 * 1024)))
         cache.totalCostLimit = max(320 * 1024 * 1024, memoryBudget)
-        cache.countLimit = 3; queue.maxConcurrentOperationCount = 2; queue.qualityOfService = .userInitiated
+        if preview { cache.totalCostLimit = 96 * 1024 * 1024 }
+        cache.countLimit = preview ? 5 : 3; queue.maxConcurrentOperationCount = 2; queue.qualityOfService = .userInitiated
     }
     func load(_ path: String, prefetch: Bool = false, completion: @escaping (ImageFrame?) -> Void = { _ in }) {
         if let frame = cache.object(forKey: path as NSString) { DispatchQueue.main.async { completion(frame) }; return }
@@ -41,14 +74,14 @@ final class ImageStore {
         let requestID = UUID(); operationIDs[path] = requestID
         let operation = BlockOperation {
             let frame: ImageFrame? = autoreleasepool {
-                guard let decoded = MediaDecoder.decode(path) else { return nil }
+                guard let decoded = self.preview ? MediaDecoder.preview(path, limit: 2560) : MediaDecoder.decode(path) else { return nil }
                 let metadata = FocusMetadata.recorded(path)
                 var focus = metadata.focus
                 let exif = decoded.properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
                 if focus.distance == nil, let meters = (exif?[kCGImagePropertyExifSubjectDistance as String] as? NSNumber)?.doubleValue, meters > 0 {
                     focus.distance = meters >= Double(UInt32.max) ? .infinity : meters
                 }
-                return ImageFrame(decoded.image, metadataRows(decoded.properties), focus: focus, pictureControl: metadata.pictureControl)
+                return ImageFrame(decoded, preview: self.preview, focus: focus, pictureControl: metadata.pictureControl)
             }
             if let frame { self.cache.setObject(frame, forKey: path as NSString, cost: frame.image.bytesPerRow * frame.image.height) }
             self.lock.lock()
@@ -164,7 +197,9 @@ final class PhotoScroll: NSScrollView {
     var focusTracking = false
     var focusFallbackChecked = false
     var focusToken = UUID()
-    private var imageToken = UUID()
+    private var imageTask: Task<Void, Never>?
+    private let previewLabel = NSTextField(labelWithString: "RAW 预览")
+    private(set) var showingPreview = false
     var onMessage: ((String) -> Void)?
     var onFocusTrackingChange: ((Bool) -> Void)?
     var onViewportChange: ((String) -> Void)?
@@ -176,6 +211,12 @@ final class PhotoScroll: NSScrollView {
         allowsMagnification = true; minMagnification = 0.01; maxMagnification = 8
         picture.scroll = self; documentView = picture
         spinner.style = .spinning; spinner.controlSize = .small; spinner.isDisplayedWhenStopped = false; addSubview(spinner)
+        previewLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        previewLabel.textColor = .white
+        previewLabel.backgroundColor = .black.withAlphaComponent(0.55)
+        previewLabel.drawsBackground = true
+        previewLabel.isHidden = true
+        addSubview(previewLabel)
         failureLabel.alignment = .center; failureLabel.font = .systemFont(ofSize: 12); failureLabel.textColor = .secondaryLabelColor; failureLabel.isHidden = true; addSubview(failureLabel)
         observers.append(NotificationCenter.default.addObserver(forName: .filterFocusZoom, object: nil, queue: .main) { [weak self] note in
             guard let self, note.object as? String == self.path else { return }; self.focusZoom()
@@ -185,30 +226,59 @@ final class PhotoScroll: NSScrollView {
         })
     }
     required init?(coder: NSCoder) { fatalError() }
-    deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+    deinit { imageTask?.cancel(); observers.forEach { NotificationCenter.default.removeObserver($0) } }
     func load(_ newPath: String) {
         guard path != newPath else { return }; path = newPath; fit = true; loading = true; focus = nil; focusFallbackChecked = false; wantsFocus = focusTracking; focusToken = UUID()
         resetOverlayFallback()
-        let token = UUID(); imageToken = token
+        imageTask?.cancel()
+        showingPreview = false
+        previewLabel.isHidden = true
         failureLabel.isHidden = true
         if ImageStore.shared.cache.object(forKey: newPath as NSString) == nil { picture.layer?.contents = nil }
         spinner.startAnimation(nil)
-        ImageStore.shared.load(newPath) { [weak self] frame in
-            guard let self, self.path == newPath,self.imageToken == token else { return }; self.spinner.stopAnimation(nil); self.loading = false; self.focus = frame?.focus
-            CATransaction.begin(); CATransaction.setDisableActions(true)
-            self.picture.layer?.contents = frame?.image
-            self.pixelSize = frame.map { NSSize(width: $0.image.width, height: $0.image.height) } ?? NSSize(width: 600, height: 400)
-            self.picture.frame = NSRect(origin: .zero, size: self.pixelSize)
-            CATransaction.commit()
-            let pendingFocus = self.wantsFocus || self.focusTracking
-            self.fitImage(resetFocusTracking: false)
-            self.resolveOverlayFocus()
-            if pendingFocus { self.focusZoom() }
-            if frame == nil {
-                self.failureLabel.stringValue = MediaDecoder.isRAW(newPath) ? "RAW 无法解码\n系统尚不支持此相机的 RAW 编码，或文件已损坏。" : "图像无法读取\n请检查文件是否在线或已损坏。"
-                self.failureLabel.isHidden = false; self.needsLayout = true
-                self.picture.setAccessibilityLabel("图像无法读取 · " + URL(fileURLWithPath: newPath).lastPathComponent)
+        imageTask = Task { @MainActor [weak self] in
+            await ImageStore.display(newPath) { frame, preview in
+                guard let self, self.path == newPath else { return }
+                self.present(frame, preview: preview)
             }
+        }
+    }
+    private func present(_ frame: ImageFrame?, preview: Bool) {
+        spinner.stopAnimation(nil)
+        loading = false
+        if showingPreview && frame == nil {
+            previewLabel.stringValue = "  仅内嵌预览 · RAW 无法显影  "
+            needsLayout = true
+            return
+        }
+        let preserve = showingPreview && !fit
+        let center = NSPoint(x: contentView.bounds.midX/max(1,pixelSize.width), y: contentView.bounds.midY/max(1,pixelSize.height))
+        showingPreview = preview
+        previewLabel.isHidden = !preview
+        previewLabel.stringValue = "  RAW 预览 · 正在显影  "
+        needsLayout = true
+        self.focus = frame?.focus
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        self.picture.layer?.contents = frame?.image
+        self.pixelSize = frame?.pixelSize ?? NSSize(width: 600, height: 400)
+        self.picture.frame = NSRect(origin: .zero, size: self.pixelSize)
+        CATransaction.commit()
+        if preserve {
+            var rect = contentView.bounds
+            rect.origin = NSPoint(x: center.x*pixelSize.width-rect.width/2, y: center.y*pixelSize.height-rect.height/2)
+            contentView.scroll(to: contentView.constrainBoundsRect(rect).origin)
+            reflectScrolledClipView(contentView)
+            resolveOverlayFocus()
+            return
+        }
+        let pendingFocus = self.wantsFocus || self.focusTracking
+        self.fitImage(resetFocusTracking: false)
+        self.resolveOverlayFocus()
+        if pendingFocus { self.focusZoom() }
+        if frame == nil {
+            self.failureLabel.stringValue = MediaDecoder.isRAW(path) ? "RAW 无法解码\n系统尚不支持此相机的 RAW 编码，或文件已损坏。" : "图像无法读取\n请检查文件是否在线或已损坏。"
+            self.failureLabel.isHidden = false; self.needsLayout = true
+            self.picture.setAccessibilityLabel("图像无法读取 · " + URL(fileURLWithPath: path).lastPathComponent)
         }
     }
     func setFocusTracking(_ enabled: Bool) {
@@ -322,6 +392,8 @@ final class PhotoScroll: NSScrollView {
     override func magnify(with event: NSEvent) { focusToken = UUID(); wantsFocus = false; fit = false; super.magnify(with: event); updateFocusBox(); onViewportChange?("\(Int((magnification * (window?.backingScaleFactor ?? 2) * 100).rounded()))%") }
     override func layout() {
         super.layout()
+        previewLabel.sizeToFit()
+        previewLabel.setFrameOrigin(NSPoint(x: 12, y: bounds.maxY-previewLabel.frame.height-12))
         spinner.frame = NSRect(x: bounds.midX-12, y: bounds.midY-12, width: 24, height: 24)
         failureLabel.frame = NSRect(x: bounds.midX-min(320,bounds.width-24)/2,y: bounds.midY-30,width: min(320,bounds.width-24),height: 60)
         if fit && contentSize != lastSize { lastSize = contentSize; fitImage(resetFocusTracking: false) }
@@ -355,21 +427,29 @@ struct ExifRows: View {
     var path: String
     var companion: String?
     @State private var rows: [(String, String)] = []
+    @State private var preview = false
     @State private var histogram: PhotoHistogram?
     var body: some View {
         Group {
-            HistogramPlot(histogram: histogram,loading: rows.isEmpty,raw: MediaDecoder.isRAW(path)).padding(.bottom,4)
+            HistogramPlot(histogram: histogram,loading: rows.isEmpty,raw: MediaDecoder.isRAW(path),preview: preview).padding(.bottom,4)
             Divider()
             Text("拍摄信息").font(.system(size: 11,weight: .semibold)).padding(.top,4)
             if rows.isEmpty { ProgressView().controlSize(.small) }
             ForEach(rows, id: \.0) { key, value in HStack(alignment: .top) { Text(key).foregroundStyle(.secondary).frame(width: 55, alignment: .leading); Text(value).frame(maxWidth: .infinity, alignment: .trailing).textSelection(.enabled) }.font(.system(size: 11)) }
         }.task(id: [path,companion ?? ""]) {
             rows = []; histogram = nil
-            let frame: ImageFrame? = await withCheckedContinuation { continuation in ImageStore.shared.load(path) { continuation.resume(returning: $0) } }
+            preview = false
+            var frame: ImageFrame?
+            await ImageStore.display(path) { next, draft in
+                guard let next else { return }
+                frame = next
+                preview = draft
+                histogram = next.histogram
+                rows = next.rows + (next.pictureControl?.rows ?? []) + next.recordedFocus.rows
+            }
             guard !Task.isCancelled else { return }
             guard let frame else { rows = [("图像", "无法读取 EXIF")]; return }
             var focus = frame.recordedFocus
-            histogram = frame.histogram; rows = frame.rows + (frame.pictureControl?.rows ?? []) + focus.rows
             let canUseFocusFallback = !MediaDecoder.isRAW(path)
             if let companion, frame.pictureControl == nil || (canUseFocusFallback && (focus.distance == nil || focus.point == nil)) {
                 let (fallback, pictureControl) = await Task.detached(priority: .utility) { FocusMetadata.recorded(companion) }.value

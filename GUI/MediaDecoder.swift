@@ -10,9 +10,21 @@ enum MediaDecoder {
         let image: CGImage
         let properties: [String: Any]
     }
+    // Do not let ImageIO synthesize a missing thumbnail from sensor data.
+    static func preview(_ path: String, limit: Int) -> Decoded? {
+        let url = URL(fileURLWithPath: path)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: limit,
+                kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else { return nil }
+        return Decoded(image: image, properties: CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String: Any] ?? [:])
+    }
     static func decode(_ path: String,maxPixelSize: Int? = nil) -> Decoded? {
         let url = URL(fileURLWithPath: path)
         if isRAW(path) {
+            if let maxPixelSize, let embedded = preview(path, limit: maxPixelSize) { return embedded }
             // Decode sensor data. Never substitute a companion JPEG or an
             // embedded camera preview for the full-resolution RAW view.
             guard let raw = CIRAWFilter(imageURL: url) else { return nil }

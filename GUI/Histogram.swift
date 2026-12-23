@@ -44,6 +44,7 @@ struct HistogramPlot: View {
     let histogram: PhotoHistogram?
     var loading = false
     var raw = false
+    var preview = false
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("histogramLogScale") private var logarithmic = true
     var body: some View {
@@ -80,10 +81,10 @@ struct HistogramPlot: View {
                 .background(Color(white: dark ? 0.15 : 0.965),in: plotShape)
                 .overlay(plotShape.strokeBorder(Color.primary.opacity(0.10),lineWidth: 0.5).allowsHitTesting(false))
                 .overlay { if histogram == nil { if loading { ProgressView().controlSize(.mini) } else { Text("无法读取直方图").font(.system(size: 10)).foregroundStyle(.secondary) } } }
-                .accessibilityLabel("RGB 与亮度直方图").accessibilityValue(histogram == nil ? (loading ? "正在载入" : "无法读取") : "红、绿、蓝与亮度通道，"+(raw ? "RAW 显影" : "JPEG")+" sRGB，"+(logarithmic ? "对数" : "线性")+"纵轴")
-            HStack { Text("0"); Spacer(); Text(raw ? "RAW 显影 · sRGB" : "JPEG · sRGB"); Spacer(); Text("255") }.font(.system(size: 9,design: .monospaced)).foregroundStyle(.secondary)
+                .accessibilityLabel("RGB 与亮度直方图").accessibilityValue(histogram == nil ? (loading ? "正在载入" : "无法读取") : "红、绿、蓝与亮度通道，"+(preview ? "内嵌预览" : raw ? "RAW 显影" : "JPEG")+" sRGB，"+(logarithmic ? "对数" : "线性")+"纵轴")
+            HStack { Text("0"); Spacer(); Text(preview ? "内嵌预览 · sRGB" : raw ? "RAW 显影 · sRGB" : "JPEG · sRGB"); Spacer(); Text("255") }.font(.system(size: 9,design: .monospaced)).foregroundStyle(.secondary)
             if let histogram {
-                HStack { Text(String(format: "黑端 %.1f%%",Double(histogram.channels[3][0])*100/Double(histogram.sampleCount))); Spacer(); Text(String(format: "白端 %.1f%%",Double(histogram.channels[3][255])*100/Double(histogram.sampleCount))) }.font(.system(size: 9)).monospacedDigit().foregroundStyle(.secondary).help("当前显像中亮度值等于 0 / 255 的采样像素比例；RAW 为显影后的画面。")
+                HStack { Text(String(format: "黑端 %.1f%%",Double(histogram.channels[3][0])*100/Double(histogram.sampleCount))); Spacer(); Text(String(format: "白端 %.1f%%",Double(histogram.channels[3][255])*100/Double(histogram.sampleCount))) }.font(.system(size: 9)).monospacedDigit().foregroundStyle(.secondary).help("当前显像中亮度值等于 0 / 255 的采样像素比例。")
             }
         }.accessibilityElement(children: .contain)
     }

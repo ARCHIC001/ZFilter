@@ -6,9 +6,18 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from filter_bridge import scan
+from nikonfilter import RAW_PHOTO_EXT
 
 
 def main():
+    with tempfile.TemporaryDirectory(prefix='filter-raw-formats-') as temp:
+        root = Path(temp)
+        for ext in RAW_PHOTO_EXT:
+            (root / (ext[1:] + ext.upper())).touch()
+            (root / (ext[1:] + '.jpg')).touch()
+        lib = scan(root)
+        assert lib['paired'] == len(lib['rawPhotos']) == len(RAW_PHOTO_EXT)
+
     with tempfile.TemporaryDirectory(prefix='filter-view-scopes-') as temp:
         root = Path(temp)
         for name in ['a/Pair.JPG', 'b/Pair.NEF', 'a/JOnly.JPG', 'b/ROnly.NEF', 'a/Amb.JPG', 'b/Amb.NEF', 'c/Amb.NEF']:

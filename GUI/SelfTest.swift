@@ -505,15 +505,21 @@ import ImageIO
     model.selectPhoto(orphan)
     try require(model.current?.jpeg.isEmpty == true && model.currentPath == orphan,"orphan RAW has its own display identity")
     let start = CACurrentMediaTime()
-    let frame: ImageFrame? = await withCheckedContinuation { continuation in ImageStore.shared.load(orphan) { continuation.resume(returning: $0) } }
+    let canvas = PhotoScroll(frame: NSRect(x: 0,y: 0,width: 1000,height: 700))
+    canvas.load(orphan)
+    for _ in 0..<500 { if !canvas.loading { break }; try await Task.sleep(nanoseconds: 10_000_000) }
+    try require(canvas.showingPreview && canvas.pixelSize.width == 8256, "RAW embedded first pass uses native canvas geometry")
+    let firstTime = (CACurrentMediaTime()-start)*1000
+    canvas.focusZoom()
+    for _ in 0..<3000 { if !canvas.showingPreview { break }; try await Task.sleep(nanoseconds: 10_000_000) }
+    try require(!canvas.showingPreview && canvas.focusTracking && !canvas.fit, "RAW full pass preserves focus zoom")
+    let frame = ImageStore.shared.cache.object(forKey: orphan as NSString)
     guard let frame else { throw FileActions.failure("real unpaired Nikon RAW decode failed") }
     try require(frame.image.width == 8256 && frame.image.height == 5504 && frame.histogram != nil,"RAW displays full sensor resolution and histogram without companion JPEG")
     let rawTime = (CACurrentMediaTime()-start)*1000
     let thumb: CGImage? = await withCheckedContinuation { continuation in ThumbnailStore.shared.load(orphan) { continuation.resume(returning: $0) } }
     try require(thumb != nil && max(thumb!.width,thumb!.height)<=320,"RAW thumbnail is decoded and bounded")
-    let canvas = PhotoScroll(frame: NSRect(x: 0,y: 0,width: 1000,height: 700)); canvas.load(orphan)
-    for _ in 0..<500 { if !canvas.loading { break }; try await Task.sleep(nanoseconds: 10_000_000) }
-    canvas.focusZoom(); try require(!canvas.fit && canvas.pixelSize.width == 8256,"RAW canvas supports focus 100% using native pixels")
+    try require(!canvas.fit && canvas.pixelSize.width == 8256,"RAW canvas supports focus 100% using native pixels")
     model.reject(stage: true); try await settled()
     try require(model.photos.count == 3 && model.poolRawPhotos.count == 1 && model.poolPhotos.isEmpty,"RAW-only W stages orphan RAW without phantom JPEG")
     await model.scan(); model.switchPool(true)
@@ -550,7 +556,7 @@ import ImageIO
     canvas.load(broken.path)
     for _ in 0..<500 { if !canvas.loading { break }; try await Task.sleep(nanoseconds: 10_000_000) }
     try require(!canvas.loading && !canvas.failureLabel.isHidden,"unsupported or damaged RAW shows an explicit failure instead of another photo")
-    print(String(format: "PASS viewing scopes: JPEG 3 / RAW 4 / verified pairs 1; orphan, ambiguity, physical pool isolation, rescan, W/S/undo/restore; full Nikon RAW 8256×5504 %.2f ms, bounded thumbnail, histogram and focus 100%%, decode failure",rawTime))
+    print(String(format: "PASS viewing scopes: JPEG 3 / RAW 4 / verified pairs 1; orphan, ambiguity, physical pool isolation, rescan, W/S/undo/restore; first preview %.2f ms, full Nikon RAW 8256×5504 %.2f ms, bounded thumbnail, histogram and focus 100%%, decode failure",firstTime,rawTime))
 }
 
 @MainActor func runBurstAndScrubberTests(_ originals: URL, temp: URL) async throws {

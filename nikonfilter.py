@@ -58,6 +58,8 @@ RAW_PHOTO_EXT: Set[str] = {
     ".raf",
     ".orf",
     ".rw2",
+    ".sr2", ".srf", ".crw", ".pef", ".ptx", ".rwl", ".erf", ".iiq",
+    ".3fr", ".fff", ".mos", ".mrw", ".srw", ".kdc", ".dcr",
 }
 VIDEO_CONTAINER_EXT: Set[str] = {
     ".mov",

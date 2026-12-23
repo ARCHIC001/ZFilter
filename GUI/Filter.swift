@@ -462,8 +462,14 @@ enum ProjectReadState { case ready, loading, failed }
     func prefetch() {
         let rows = photos
         let nearby = [index,index+1,index-1].filter { rows.indices.contains($0) }
-        ImageStore.shared.cancelPending(except: Set(nearby.map { displayPath(rows[$0]) }))
-        for i in nearby { ImageStore.shared.load(displayPath(rows[i]), prefetch: i != index) }
+        let paths = Set(nearby.map { displayPath(rows[$0]) })
+        ImageStore.shared.cancelPending(except: viewingRAW ? Set([currentPath].compactMap { $0 }) : paths)
+        ImageStore.previews.cancelPending(except: viewingRAW ? paths : [])
+        for i in nearby {
+            let path = displayPath(rows[i])
+            if viewingRAW && ImageStore.shared.cache.object(forKey: path as NSString) != nil { continue }
+            (viewingRAW ? ImageStore.previews : ImageStore.shared).load(path, prefetch: i != index)
+        }
         if filmstripVisible {
             for entry in filmstripEntries(rows, index: index,raw: viewingRAW) { ThumbnailStore.shared.load(entry.id, prefetch: entry.index != index) }
         }
