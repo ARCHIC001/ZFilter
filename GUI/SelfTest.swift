@@ -1194,6 +1194,19 @@ func runMetadataTests(_ jpeg: String,temp: URL) throws {
             capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             capture.arguments = ["-x","-o","-l", String(window.windowNumber),output.appendingPathComponent("video-\(scheme).png").path]
             try capture.run(); capture.waitUntilExit()
+            model.toggleFilmstrip()
+            for width in [1000, 1380] {
+                model.immersive = width > 1200
+                window.setContentSize(NSSize(width: width,height: 720))
+                window.center()
+                try await Task.sleep(nanoseconds: 450_000_000)
+                let resized = Process()
+                resized.executableURL = capture.executableURL
+                resized.arguments = Array(capture.arguments!.dropLast()) + [output.appendingPathComponent("video-\(scheme)-\(width).png").path]
+                try resized.run(); resized.waitUntilExit()
+            }
+            model.immersive = false
+            model.toggleFilmstrip()
             window.orderOut(nil)
             continue
         }

@@ -1,3 +1,4 @@
+import Combine
 import UniformTypeIdentifiers
 import SwiftUI
 import AVKit
@@ -122,6 +123,7 @@ struct VideoLUTMenu: View {
 struct VideoCanvas: View {
     let path: String
     let lut: VideoLUT
+    @Binding var footerPlayer: AVPlayer?
     @State private var player = AVPlayer()
     @State private var problem: String?
     var body: some View {
@@ -144,11 +146,98 @@ struct VideoCanvas: View {
             }
         }.onReceive(NotificationCenter.default.publisher(for: .videoToggle)) { note in
             guard note.object as? String == path else { return }
-            if player.rate == 0 {
-                if let item = player.currentItem, item.currentTime() >= item.duration { player.seek(to: .zero) }
-                player.play()
-            } else { player.pause() }
-        }.onDisappear { player.pause(); player.replaceCurrentItem(with: nil) }
+            player.togglePlayback()
+        }.onAppear { footerPlayer = player }
+        .onDisappear {
+            if footerPlayer === player { footerPlayer = nil }
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+        }
+    }
+}
+
+private extension AVPlayer {
+    func togglePlayback() {
+        guard let item = currentItem else { return }
+        if rate == 0 {
+            if item.currentTime() >= item.duration { seek(to: .zero) }
+            play()
+        } else { pause() }
+    }
+}
+
+struct PlaybackBar: View {
+    let player: AVPlayer
+    @State private var timeObserver: Any?
+    @State private var position = 0.0
+    @State private var duration = 0.0
+    @State private var dragging = false
+    @State private var playing = false
+    @State private var muted = false
+    @State private var volume: Float = 1
+    @State private var showVolume = false
+
+    private func stamp(_ seconds: Double) -> String {
+        let t = Int(seconds)
+        return duration >= 3600
+            ? String(format: "%d:%02d:%02d", t/3600, t/60%60, t%60)
+            : String(format: "%02d:%02d", t/60, t%60)
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Button { player.togglePlayback() } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+            }.help(playing ? "暂停 · 空格" : "播放 · 空格").accessibilityLabel(playing ? "暂停" : "播放")
+            Text(stamp(position)).fixedSize()
+            Slider(value: Binding(get: { position }, set: { value in
+                position = value
+                player.seek(to: CMTime(seconds: value, preferredTimescale: 600))
+            }), in: 0...max(0.01,duration), onEditingChanged: { editing in
+                dragging = editing
+                if !editing {
+                    player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+            }).controlSize(.small).frame(minWidth: 105).disabled(duration <= 0)
+                .accessibilityLabel("播放进度").accessibilityValue(stamp(position))
+            Text(stamp(duration)).fixedSize().foregroundStyle(.secondary)
+            Button { showVolume.toggle() } label: {
+                Image(systemName: muted || volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+            }.help("音量").accessibilityLabel("音量")
+                .popover(isPresented: $showVolume, arrowEdge: .top) {
+                    HStack {
+                        Button { player.isMuted.toggle() } label: {
+                            Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        }.accessibilityLabel(muted ? "取消静音" : "静音")
+                        Slider(value: Binding(get: { volume }, set: {
+                            player.volume = $0
+                            player.isMuted = false
+                        }), in: 0...1).frame(width: 112).accessibilityLabel("音量")
+                    }.padding(10)
+                }
+        }.buttonStyle(ViewerToolStyle()).font(.system(size: 11)).monospacedDigit()
+            .padding(.horizontal, 4).padding(.vertical, 2)
+            .glassEffect(.regular, in: Capsule())
+            .onReceive(player.publisher(for: \.rate)) { playing = $0 != 0 }
+            .onReceive(player.publisher(for: \.volume)) { volume = $0 }
+            .onReceive(player.publisher(for: \.isMuted)) { muted = $0 }
+            .onReceive(player.publisher(for: \.currentItem)
+                .compactMap { $0?.publisher(for: \.duration) }
+                .switchToLatest().receive(on: DispatchQueue.main)) { length in
+                duration = length.seconds.isFinite ? max(0,length.seconds) : 0
+                let now = player.currentTime().seconds
+                if !dragging, now.isFinite { position = min(duration,max(0,now)) }
+            }
+            .onAppear {
+                timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1,timescale: 10), queue: .main) { time in
+                    guard !dragging, time.seconds.isFinite else { return }
+                    position = min(duration,max(0,time.seconds))
+                }
+            }
+            .onDisappear {
+                if let timeObserver { player.removeTimeObserver(timeObserver) }
+                timeObserver = nil
+            }
     }
 }
 
@@ -156,8 +245,7 @@ private struct NativePlayer: NSViewRepresentable {
     let player: AVPlayer
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
-        view.controlsStyle = .floating
-        view.showsFullScreenToggleButton = true
+        view.controlsStyle = .none
         view.player = player
         return view
     }

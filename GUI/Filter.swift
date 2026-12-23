@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import AppKit
 import ImageIO
@@ -780,6 +781,7 @@ struct ContentView: View {
     @EnvironmentObject var m: Model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var footerPlayer: AVPlayer?
     @State private var confirmRun = false
     @State private var editingProject: Project?
     @State private var editedDate = Date()
@@ -1127,7 +1129,7 @@ struct ContentView: View {
                         } else if m.projectReadState != .ready {
                             projectReadPlaceholder
                         } else if let path = m.current?.video {
-                            VideoCanvas(path: path, lut: m.videoLUT).id(path)
+                            VideoCanvas(path: path, lut: m.videoLUT, footerPlayer: $footerPlayer).id(path)
                         } else if let p = m.current {
                             ImageCanvas(path: m.displayPath(p),raw: m.viewingRAW ? nil : p.raw,focusTracking: m.focusTracking,showsFocusBox: m.showsFocusBox,onMessage: { m.status = $0 },onFocusTrackingChange: { if m.focusTracking != $0 { m.focusTracking = $0 } },onViewportChange: { if m.viewportLabel != $0 { m.viewportLabel = $0 } })
                         } else {
@@ -1196,16 +1198,43 @@ struct ContentView: View {
             .accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(detail)
     }
     var viewerFooter: some View {
-        HStack(spacing: 8) {
-            GlassEffectContainer(spacing: 6) {
-                HStack(spacing: 6) {
-                    modeButton("仅 JPEG","仅 JPEG",.green)
-                    modeButton("仅 RAW","仅 RAW",.yellow)
-                    modeButton("JPEG+RAW","JPEG + RAW",.red)
-                    modeButton("视频","视频",.blue)
-                }
+        Group {
+            if let player = footerPlayer, m.current?.video != nil {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        footerModes.fixedSize()
+                        PlaybackBar(player: player)
+                        footerActions.fixedSize()
+                    }
+                    VStack(spacing: 5) {
+                        PlaybackBar(player: player)
+                        footerMenu
+                    }
+                }.id(ObjectIdentifier(player))
+            } else {
+                footerMenu
             }
+        }.padding(.horizontal,12).padding(.vertical,9)
+    }
+    var footerMenu: some View {
+        HStack(spacing: 8) {
+            footerModes
             Spacer(minLength: 0)
+            footerActions
+        }
+    }
+    var footerModes: some View {
+        GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 6) {
+                modeButton("仅 JPEG","仅 JPEG",.green)
+                modeButton("仅 RAW","仅 RAW",.yellow)
+                modeButton("JPEG+RAW","JPEG + RAW",.red)
+                modeButton("视频","视频",.blue)
+            }
+        }
+    }
+    var footerActions: some View {
+        HStack(spacing: 8) {
             if m.showPool {
                 Button { deletingPool = m.poolRemoval } label: {
                     Label("删除整个待删池", systemImage: "trash")
@@ -1225,7 +1254,7 @@ struct ContentView: View {
                 Button { m.remove() } label: { Image(systemName: "trash") }.disabled(m.current == nil || m.currentProjectOffline || m.busy).help("移入废纸篓 · S / Delete")
                 Button { m.restore() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(m.trash.isEmpty).help("撤回删除 · ⌘Z")
             }.buttonStyle(ViewerToolStyle())
-        }.padding(.horizontal,12).padding(.vertical,9)
+        }
     }
     var viewerToolbar: some View {
         GlassEffectContainer(spacing: 10) {
