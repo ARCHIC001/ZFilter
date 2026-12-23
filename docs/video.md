@@ -1,4 +1,4 @@
-# ZFilter 1.12 · 按目录选片与视频预览
+# ZFilter 1.12.1 · 按目录选片与视频预览
 
 ## 直接打开未整理的项目
 
@@ -15,24 +15,27 @@
 
 ## 选择 Log 预设
 
-| 相机 | 曲线与色域 |
+本机包内含 17 份 Resolve 原始三维 LUT。菜单名称标注输入与输出，选取时要同时匹配曲线、色域和机型。
+
+| 相机 | Resolve 预设 |
 | --- | --- |
-| Nikon | N-Log / BT.2020 |
-| Sony | S-Log3 / S-Gamut3.Cine、S-Log3 / S-Gamut3、S-Log2 / S-Gamut |
-| Canon | C-Log2 / Cinema Gamut、C-Log3 / Cinema Gamut、C-Log3 / BT.2020 |
-| Panasonic | V-Log / V-Gamut |
-| Fujifilm | F-Log / F-Gamut、F-Log2 / F-Gamut、F-Log2 C / F-Gamut C |
-| DJI | D-Log / D-Gamut。D-Log M 请导入相机对应的 LUT |
-| Apple | Apple Log / BT.2020 |
-| ARRI | LogC3 EI800 / AWG3、LogC4 / AWG4 |
-| RED | Log3G10 / REDWideGamutRGB |
+| Nikon | N-Log BT.2020 → Rec.709 BT.1886 |
+| Sony | S-Log3 / S-Gamut3.Cine → LC-709、LC-709 Type A、Cine+709 |
+| Panasonic | V-Log → V-709 |
+| RED | RWG Log3G10 → Rec.709 BT.1886，中或低对比度，R2 Medium |
+| Blackmagic | Gen 5 Film → Video、Extended Video，Pocket 4K 和 6K Film → Extended Video v4 |
+| DJI | X7、Phantom 4 的 D-Log → Rec.709。D-Log M 请单独导入对应表 |
+| Olympus | OM-Log400 → BT.709 |
+| Samsung | Samsung Log → Rec.709 |
+| ARRI | Alexa LogC → Rec.709 |
+| Leica | Pure L-Log → Rec.709 Gamma 2.4 |
 
-16 个内置预设由 [生成脚本](../tools/generate_luts.py) 使用 [Colour 0.4.7 的 Log 解码函数](https://colour.readthedocs.io/en/latest/generated/colour.log_decoding.html) 生成。每张 33 阶表使用相机曲线的逆变换、色域转换、高光压缩和 Rec.709 输出曲线。播放器按照用户选择处理解码后的 RGB，未自动判定机型、曲线或电平。文件的色彩标记、解码器的范围转换和显示设备都会影响观感。
+文件来自本机 Resolve 系统 LUT 库，Leica 表来自 Resolve 应用资源。原始 33 阶和 65 阶网格保持不变。ARRI DAT 在载入时按蓝通道优先的顺序读取。播放器不会自动推断拍摄曲线。解码器、电平、插值和显示色彩管理会影响与 Resolve 的视觉匹配。
 
-内置表用于快速选片，未逐机校准。需要与厂商预览匹配时，导入厂商提供的标准三维 `.cube` 文件，支持 2–65 阶、0–1 输入、最大 32 MB。LUT 仅用于播放，不转码、不写回原文件。1D 曲线、组合 LUT 和非标准输入范围暂不支持。
+未提供匹配原表的曲线已移除，包含 Canon C-Log2/3、富士 F-Log 和 Apple Log。可以导入标准三维 `.cube` 文件，支持 2–65 阶、0–1 输入、最大 32 MB。LUT 仅用于播放，不转码、不写回原文件。1D 曲线、组合 LUT 和非标准输入范围暂不支持。
+
+本地构建前可运行 `python3 tools/copy_resolve_luts.py`，从已安装的 Resolve 复制本机表格。公开代码和云端测试构建不包含这些资源。
 
 ## 播放兼容性
 
 扫描识别 MOV、MP4、M4V、AVI、MKV、MTS、M2TS。播放取决于容器中的编码及系统解码能力。Mac 使用 AVFoundation 和 Core Image，Windows 使用 Qt Multimedia。建议优先使用 H.264 或 HEVC 的 MOV／MP4。NEV、R3D 等摄影机 RAW 视频保留原有整理能力，选片时可播放对应的普通视频代理。
-
-本次验证使用生成的视频测试图和灰阶信号。Mac 实测 H.264 MP4、10 位 HEVC MOV、LUT 输出像素、视频切换、暂存恢复、系统废纸篓撤销和影子目录。N-Log 合成中灰在应用预设前后，解码帧的 8 位通道数值从 93 变为 105，接近 Rec.709 的目标值 104。该检查不覆盖各相机的实际录制差异。
