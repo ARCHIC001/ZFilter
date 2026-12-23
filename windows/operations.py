@@ -2,6 +2,7 @@
 from dataclasses import asdict
 import json
 import os
+from time import sleep
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
@@ -98,7 +99,15 @@ def write_journal(path, batches):
 def move_without_overwrite(source, target):
     target.parent.mkdir(parents=True, exist_ok=True)
     if os.name == 'nt':
-        source.rename(target)  # Windows rename fails atomically if target exists.
+        # Qt/FFmpeg may briefly retain the previous video after setSource().
+        for attempt in range(21):
+            try:
+                source.rename(target)  # Atomic refusal if the destination exists.
+                return
+            except PermissionError as error:
+                if attempt == 20 or error.winerror not in (32,33):
+                    raise
+                sleep(.05)
     elif source.is_dir():
         if target.exists() or target.is_symlink():
             raise FileExistsError(target)

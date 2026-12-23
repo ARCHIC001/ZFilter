@@ -363,7 +363,8 @@ def check_video(ui,base):
     wait_for(lambda: not ui.busy and len(ui.library['poolVideos'])==1,'stage video during playback')
     ui.switch_pool(True)
     ui.cull(True)
-    wait_for(lambda: not ui.busy and clip.exists(),'restore video')
+    wait_for(lambda: not ui.busy,'restore video')
+    assert clip.exists(), ui.statusBar().currentMessage()
     assert digest(clip)==original
     if sys.platform == 'win32':
         fixture = Path('build/fixtures/video')

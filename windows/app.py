@@ -89,7 +89,7 @@ class Tasks(QObject):
     def __init__(self, parent):
         super().__init__(parent)
         self.pools = {}
-        for category, limit in [('io',1),('grade',1),('decode',2),('develop',1),('thumb',2),('metadata',1),('presence',1)]:
+        for category, limit in [('io',1),('grade',1),('poster',2),('decode',2),('develop',1),('thumb',2),('metadata',1),('presence',1)]:
             pool = QThreadPool(self)
             pool.setMaxThreadCount(limit)
             self.pools[category] = pool
@@ -740,11 +740,6 @@ class Window(QMainWindow):
             self.open_project(path)
             return
         folder = Path(path) if item.parent() else None
-        if not ops.scoped(self.library,self.scope_name,self.pool,folder):
-            for i in (0,1,3):
-                if ops.scoped(self.library,ops.SCOPES[i],self.pool,folder):
-                    self.scope = i
-                    break
         self.select_folder(folder)
         if self.pages.currentIndex()!=1:
             self.show_page(1)
@@ -977,8 +972,13 @@ class Window(QMainWindow):
 
     def apply_library(self, library, preferred=None):
         preferred = preferred or self.photo
-        if self.library is None and library['shadowPool']:
-            self.mode_buttons.button(3).setChecked(True)
+        if self.library is None:
+            if library['shadowPool']:
+                self.mode_buttons.button(3).setChecked(True)
+            if library['videos'] and not library['photos'] and not library['rawPhotos']:
+                self.scope = 3
+            elif self.scope == 3 and not library['videos']:
+                self.scope = 2 if library['paired'] else 0 if library['photos'] else 1
         self.library = library
         for pool, key in [(False,'activeFolders'),(True,'poolFolders')]:
             if str(self.selected_folders.get(pool)) not in library[key]:
@@ -1313,6 +1313,11 @@ class Window(QMainWindow):
     def select_folder(self, folder):
         previous = self.photo
         self.selected_folders[self.pool] = folder
+        if not ops.scoped(self.library,self.scope_name,self.pool,folder):
+            for i in (0,1,3):
+                if ops.scoped(self.library,ops.SCOPES[i],self.pool,folder):
+                    self.scope = i
+                    break
         self.refresh_projects()
         self.index = 0
         self.rebuild_album(previous)
@@ -1463,7 +1468,7 @@ class Window(QMainWindow):
             if path not in self.thumb_cache and path not in self.thumb_pending and len(self.thumb_pending)<12:
                 self.thumb_pending.add(path)
                 decode = video.poster if self.scope==3 else media.thumbnail
-                self.tasks.submit('thumb',partial(decode,path),partial(self.thumbnail_ready,path))
+                self.tasks.submit('poster' if self.scope==3 else 'thumb',partial(decode,path),partial(self.thumbnail_ready,path))
         self.scrubber.setMaximum(max(0,len(self.photos)-1))
         if not self.scrubber.isSliderDown():
             self.scrubber.setValue(self.index)
@@ -1559,6 +1564,8 @@ class Window(QMainWindow):
         self.rebuild_album(preferred)
 
         def work():
+            if photo.get('video'):
+                self.tasks.pools['poster'].waitForDone(3000)
             if not stage:
                 ops.recycle(root,paths,self.journal)
             elif pool:
@@ -1578,7 +1585,7 @@ class Window(QMainWindow):
             self.apply_library(library,self.photo or preferred)
             self.report('已移入 Windows 系统回收站 · Ctrl+Z 可撤回' if not stage else '已恢复到正式池' if pool else '已移入待删池')
 
-        self.begin_io('正在处理照片…',work,done)
+        self.begin_io('正在处理素材…',work,done)
 
     def pool_deletion_plan(self):
         if (self.pages.currentIndex() != 1 or not self.pool or self.busy or not self.root
@@ -1612,7 +1619,12 @@ class Window(QMainWindow):
         if self.pool_deletion_plan() != plan:
             self.report('待删池已经变化，请重新确认。')
             return
-        self.mutate_and_scan(lambda current:ops.recycle(current,directories,self.journal,directories=True),
+        self.video_view.clear()
+        self.loading_path = None
+        def recycle_pool(current):
+            self.tasks.pools['poster'].waitForDone(3000)
+            ops.recycle(current,directories,self.journal,directories=True)
+        self.mutate_and_scan(recycle_pool,
                              f'已将 {len(directories)} 个待删池文件夹移入系统回收站 · Ctrl+Z 可撤回',
                              description='正在删除待删池…',rescan_on_error=True)
 
