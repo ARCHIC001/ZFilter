@@ -24,47 +24,46 @@ struct VideoLUT {
     let dimension: Int
     let rgba: Data
     static let original = VideoLUT(name: "原片",dimension: 0,rgba: Data())
-    static let presets = (Bundle.main.urls(forResourcesWithExtension: "rgb16",subdirectory: "LUTs") ?? [])
+    static let presets = ["cube","dat"].flatMap { Bundle.main.urls(forResourcesWithExtension: $0,subdirectory: "LUTs") ?? [] }
         .sorted { $0.lastPathComponent < $1.lastPathComponent }
     static func read(_ url: URL) throws -> VideoLUT {
         let invalid = FileActions.failure("无法载入 LUT。请选择 2–65 阶、输入范围 0–1 的标准三维 .cube 文件。")
         guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 32*1024*1024 else { throw invalid }
         var n = 0
         var values = [Float]()
-        if url.pathExtension == "rgb16" {
-            n = 33
-            let data = try Data(contentsOf: url)
-            guard data.count == n*n*n*6 else { throw invalid }
-            data.withUnsafeBytes { bytes in
-                for v in bytes.bindMemory(to: UInt16.self) {
-                    values.append(Float(UInt16(littleEndian: v))/65535)
-                    if values.count % 4 == 3 { values.append(1) }
+        let text = try String(contentsOf: url,encoding: .utf8).trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}"))
+        for line in text.split(whereSeparator: \.isNewline) {
+            let fields = line.prefix { $0 != "#" }.split(whereSeparator: \.isWhitespace)
+            guard let first = fields.first else { continue }
+            switch first {
+            case "TITLE", "BMD_TITLE": continue
+            case "LUT_3D_SIZE", "3DLUTSIZE":
+                guard n == 0, fields.count == 2, let dim = Int(fields[1]), (2...65).contains(dim) else { throw invalid }
+                n = dim
+            case "DOMAIN_MIN","DOMAIN_MAX":
+                guard fields.count == 4, fields.dropFirst().allSatisfy({ Float($0) == (first == "DOMAIN_MIN" ? 0 : 1) }) else { throw invalid }
+            case "LUT_3D_INPUT_RANGE":
+                guard fields.count == 3, Float(fields[1]) == 0, Float(fields[2]) == 1 else { throw invalid }
+            default:
+                guard fields.count == 3, values.count < n*n*n*4 else { throw invalid }
+                for field in fields {
+                    guard let value = Float(field),value.isFinite else { throw invalid }
+                    values.append(value)
                 }
+                values.append(1)
             }
-        } else {
-            let text = try String(contentsOf: url,encoding: .utf8).trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}"))
-            for line in text.split(whereSeparator: \.isNewline) {
-                let fields = line.prefix { $0 != "#" }.split(whereSeparator: \.isWhitespace)
-                guard let first = fields.first else { continue }
-                switch first {
-                case "TITLE": continue
-                case "LUT_3D_SIZE":
-                    guard n == 0, fields.count == 2, let dim = Int(fields[1]), (2...65).contains(dim) else { throw invalid }
-                    n = dim
-                case "DOMAIN_MIN","DOMAIN_MAX":
-                    guard fields.count == 4, fields.dropFirst().allSatisfy({ Float($0) == (first == "DOMAIN_MIN" ? 0 : 1) }) else { throw invalid }
-                case "LUT_3D_INPUT_RANGE":
-                    guard fields.count == 3, Float(fields[1]) == 0, Float(fields[2]) == 1 else { throw invalid }
-                default:
-                    guard fields.count == 3, values.count < n*n*n*4 else { throw invalid }
-                    for field in fields {
-                        guard let value = Float(field),value.isFinite else { throw invalid }
-                        values.append(min(1,max(0,value)))
+        }
+        guard n > 0, values.count == n*n*n*4 else { throw invalid }
+        if url.pathExtension == "dat" {
+            // Resolve DAT stores blue fastest. Core Image expects red fastest.
+            for b in 0..<n {
+                for r in 0..<b {
+                    for g in 0..<n {
+                        let first = ((b*n+g)*n+r)*4, second = ((r*n+g)*n+b)*4
+                        for channel in 0..<3 { values.swapAt(first+channel,second+channel) }
                     }
-                    values.append(1)
                 }
             }
-            guard n > 0, values.count == n*n*n*4 else { throw invalid }
         }
         return VideoLUT(name: url.deletingPathExtension().lastPathComponent,dimension: n,rgba: values.withUnsafeBytes { Data($0) })
     }
@@ -88,7 +87,7 @@ struct VideoLUTMenu: View {
     var body: some View {
         Menu {
             Button("原片 · 关闭 LUT") { request = UUID(); lut = .original }
-            Section("Log → Rec.709") {
+            Section("DaVinci Resolve · 相机 LUT") {
                 ForEach(VideoLUT.presets,id: \.self) { url in
                     Button(url.deletingPathExtension().lastPathComponent) { load(url) }
                 }
@@ -98,7 +97,7 @@ struct VideoLUTMenu: View {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = false
                 panel.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .data]
-                if panel.runModal() == .OK, let url = panel.url { load(url) }
+                if panel.runModal() == .OK, let url = panel.url { load(url, external: true) }
             }
         } label: {
             Label(lut.dimension == 0 ? "LUT" : lut.name,systemImage: "camera.filters").lineLimit(1).frame(maxWidth: 146)
@@ -107,13 +106,13 @@ struct VideoLUTMenu: View {
             Button("好") {}
         } message: { Text(message ?? "") }
     }
-    private func load(_ url: URL) {
+    private func load(_ url: URL, external: Bool = false) {
         let token = UUID(); request = token
         Task {
             do {
                 let result = try await Task.detached { try VideoLUT.read(url) }.value
                 guard request == token else { return }
-                if url.pathExtension.lowercased() == "cube" { imported = result }
+                if external { imported = result }
                 lut = result
             } catch { if request == token { message = error.localizedDescription } }
         }

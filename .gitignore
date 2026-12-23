@@ -6,3 +6,6 @@ __pycache__/
 /releasetest/
 /filter1.jpg
 /GUI/TEST-REPORT*.md
+
+/LUTs/*.cube
+/LUTs/*.dat

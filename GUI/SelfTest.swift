@@ -259,7 +259,7 @@ import ImageIO
             let branch = temp.appendingPathComponent("Clips/Day 1/Unsorted")
             try fm.createDirectory(at: branch,withIntermediateDirectories: true)
             let presets = try VideoLUT.presets.map(VideoLUT.read)
-            try check(presets.count >= 16, "bundled video profiles")
+            try check(presets.count == 17, "bundled video profiles")
             let cube = temp.appendingPathComponent("test.cube")
             try "LUT_3D_SIZE 2\n0 0 0".write(to: cube,atomically: true,encoding: .utf8)
             try check((try? VideoLUT.read(cube)) == nil, "truncated cube rejected")
