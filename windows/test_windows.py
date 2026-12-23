@@ -193,10 +193,17 @@ def test_workflow(base, raw, screenshot):
         ui.render_filmstrip()
         QTest.mouseClick(ui.scrubber,Qt.MouseButton.LeftButton,pos=QPoint(ui.scrubber.width()-8,ui.scrubber.height()//2))
         assert ui.index == 1
+        raw_start = monotonic()
         ui.scope_buttons[1].click()
         assert ui.scope == 1 and len(ui.photos) == 1
         if raw:
-            wait_for(lambda: ui.frame is not None or ui.placeholder.text().startswith('无法解码'),'full RAW LibRaw decode',45)
+            wait_for(lambda: ui.frame is not None, 'RAW first frame')
+            assert ui.frame.preview and ui.frame.image.width() <= 2560
+            first = monotonic() - raw_start
+            ui.photo_view.focus_zoom()
+            wait_for(lambda: ui.frame and not ui.frame.preview, 'full RAW LibRaw decode', 45)
+            assert ui.photo_view.tracking and not ui.photo_view.fit
+            print(f'RAW first {first*1000:.0f} ms, full {(monotonic()-raw_start)*1000:.0f} ms')
             assert ui.frame is not None, ui.statusBar().currentMessage()
             assert ui.path.endswith('.NEF') and ui.frame.image.height()>2000
         ui.scope_buttons[2].click()

@@ -89,7 +89,7 @@ class Tasks(QObject):
     def __init__(self, parent):
         super().__init__(parent)
         self.pools = {}
-        for category, limit in [('io',1),('decode',2),('thumb',2),('metadata',1),('presence',1)]:
+        for category, limit in [('io',1),('decode',2),('develop',1),('thumb',2),('metadata',1),('presence',1)]:
             pool = QThreadPool(self)
             pool.setMaxThreadCount(limit)
             self.pools[category] = pool
@@ -1193,7 +1193,8 @@ class Window(QMainWindow):
     def show_photo_title(self):
         self.photo_title.setText(Path(self.path).name if self.path else '沉浸选片')
         offline = self.root is not None and self.presence.get(str(self.root)) == False
-        self.photo_subtitle.setText('项目离线' if offline else f'{self.scope_name} · {self.viewport_label}')
+        source = 'RAW 内嵌预览' if self.frame and self.frame.preview else self.scope_name
+        self.photo_subtitle.setText('项目离线' if offline else f'{source} · {self.viewport_label}')
 
     def eventFilter(self, widget, event):
         if widget is getattr(self, 'viewer_header', None) and event.type() == QEvent.Type.Resize:
@@ -1316,6 +1317,8 @@ class Window(QMainWindow):
         self.image_generation += 1
         token = self.image_generation
         self.frame = None
+        self.tasks.pools['decode'].clear()
+        self.tasks.pools['develop'].clear()
         if path in self.frame_cache:
             self.frame_cache.move_to_end(path)
             self.render_frame(self.frame_cache[path])
@@ -1323,27 +1326,48 @@ class Window(QMainWindow):
         self.show_placeholder('正在解码照片…',True)
         photo = self.photo
         companion = photo['jpeg'] if self.scope==1 else photo['raw']
-        self.tasks.pools['decode'].clear()
+        def current():
+            return token == self.image_generation and path == self.path
 
-        def loaded(frame,error):
-            if token!=self.image_generation or path!=self.path:
+        def develop():
+            if current():
+                self.tasks.submit('develop', lambda: media.load_frame(path, companion), loaded)
+
+        def preview_ready(frame, error):
+            if not current():
                 return
             if error:
-                self.show_placeholder(f'无法解码 {Path(path).name}',False)
+                develop()
+                return
+            self.render_frame(frame)
+            QTimer.singleShot(160, self, develop)
+
+        def loaded(frame,error):
+            if not current():
+                return
+            if error:
+                if not self.frame:
+                    self.show_placeholder(f'无法解码 {Path(path).name}',False)
                 self.report(error)
             else:
                 self.frame_cache[path] = frame
                 self.frame_cache.move_to_end(path)
-                while len(self.frame_cache) > 3:
+                while len(self.frame_cache) > 1 and (len(self.frame_cache) > 3 or
+                        sum(f.image.sizeInBytes() for f in self.frame_cache.values()) > 512*1024**2):
                     self.frame_cache.popitem(last=False)
                 self.render_frame(frame)
 
-        self.tasks.submit('decode',lambda:media.load_frame(path,companion),loaded)
+        if media.is_raw(path):
+            self.tasks.submit('decode', lambda: media.load_frame(path, companion, preview=True), preview_ready)
+        else:
+            self.tasks.submit('decode', lambda: media.load_frame(path, companion), loaded)
 
     def render_frame(self,frame):
+        upgrading = bool(self.frame and self.frame.preview)
         self.frame = frame
         self.canvas.setCurrentIndex(0)
-        self.photo_view.set_image(frame.image,frame.metadata.focus)
+        self.photo_view.set_image(frame.image, frame.metadata.focus, frame.native_size, upgrading)
+        self.show_photo_title()
         for material in (self.filmstrip,self.inspector):
             material.backdrop = frame.blur
             material.update()
@@ -1401,7 +1425,7 @@ class Window(QMainWindow):
         self.histogram.channels = self.frame.histogram if self.frame else None
         self.histogram.update()
         if self.frame:
-            caption = 'RAW 显影' if self.scope==1 else 'JPEG'
+            caption = '内嵌预览' if self.frame.preview else 'RAW 显影' if self.scope==1 else 'JPEG'
             luma = self.frame.histogram[-1]
             sample_count = max(1,sum(luma))
             self.histogram_caption.setText(f'{caption} · sRGB   黑端 {luma[0]/sample_count:.1%} · 白端 {luma[-1]/sample_count:.1%}')
@@ -1580,7 +1604,7 @@ def main(argv=None):
         ui.open_project(args.project)
     if args.package_smoke_test:
         def check():
-            if ui.frame and ui.scope == 1 and ui.frame.image.width() > 2000:
+            if ui.frame and not ui.frame.preview and ui.scope == 1 and ui.frame.image.width() > 2000:
                 app.exit(0)
         timer = QTimer(ui, interval=100)
         timer.timeout.connect(check)

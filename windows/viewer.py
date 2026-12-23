@@ -4,7 +4,7 @@ import random
 import sys
 
 from PySide6.QtCore import QElapsedTimer, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import (
     QFrame, QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView,
     QLabel, QSlider, QToolButton, QVBoxLayout, QWidget,
@@ -40,18 +40,25 @@ class PhotoView(QGraphicsView):
         self.press = None
         self.dragged = False
 
-    def set_image(self, image, point):
+    def set_image(self, image, point, native_size, upgrading=False):
+        if upgrading and not self.fit:
+            old = self.sceneRect()
+            center = self.mapToScene(self.viewport().rect().center())
         self.photo.setPixmap(QPixmap.fromImage(image))
         self.point = point
-        self.setSceneRect(self.photo.boundingRect())
+        width, height = native_size
+        self.photo.setTransform(QTransform.fromScale(width/image.width(), height/image.height()))
+        self.setSceneRect(self.photo.sceneBoundingRect())
         self.update_box()
-        if self.tracking:
+        if upgrading and not self.fit:
+            self.centerOn(center.x()*width/old.width(), center.y()*height/old.height())
+        elif self.tracking:
             self.focus_zoom()
         else:
             self.fit_window()
 
     def update_box(self):
-        width, height = self.photo.pixmap().width(), self.photo.pixmap().height()
+        width, height = self.sceneRect().width(), self.sceneRect().height()
         if self.show_box and self.point and width and height:
             x, y, w, h, _ = self.point
             w, h = max(w*width, 14), max(h*height, 14)
@@ -76,7 +83,7 @@ class PhotoView(QGraphicsView):
         self.set_tracking(True)
         if self.photo.pixmap().isNull():
             return
-        width, height = self.photo.pixmap().width(), self.photo.pixmap().height()
+        width, height = self.sceneRect().width(), self.sceneRect().height()
         x, y = self.point[:2] if self.point else (0.5, 0.5)
         self.set_zoom(1/self.devicePixelRatioF(), QPointF(x*width, y*height))
         self.viewport_changed.emit('100% · 对焦点' if self.point else '100% · 画面中心')
@@ -89,7 +96,7 @@ class PhotoView(QGraphicsView):
 
     def resize_image(self):
         if self.fit and not self.photo.pixmap().isNull() and self.viewport().width() > 12 and self.viewport().height() > 12:
-            self.fitInView(self.photo.boundingRect(), Qt.AspectRatioMode.KeepAspectRatio)
+            self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

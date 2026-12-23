@@ -236,7 +236,8 @@ def is_raw(path):
 
 
 def to_qimage(image):
-    image = image.convert('RGB')
+    if image.mode != 'RGB':
+        image = image.convert('RGB')
     return QImage(image.tobytes(), image.width, image.height, image.width*3, QImage.Format.Format_RGB888).copy()
 
 
@@ -263,20 +264,54 @@ def decode_nikon_he(path, thumbnail=False):
             return image.convert('RGB')
 
 
+def open_raw(raw, path):
+    import rawpy
+    try:
+        raw.open_file(str(path))
+    except (OSError, UnicodeError, rawpy.LibRawIOError):
+        # Compatibility with LibRaw builds lacking wide-character paths.
+        with open(path, 'rb') as stream:
+            raw.open_buffer(stream)
+
+
+def raw_preview(path, limit):
+    # imread() unpacks the sensor before extract_thumb(). Open just the header.
+    import rawpy
+    with rawpy.RawPy() as raw:
+        open_raw(raw, path)
+        preview = raw.extract_thumb()
+        flip = raw.sizes.flip
+        if preview.format == rawpy.ThumbFormat.JPEG:
+            image = Image.open(BytesIO(preview.data))
+            factor = max(1, max(image.size)//limit)
+            image.draft('RGB', tuple(max(1, n//factor) for n in image.size))
+        else:
+            image = Image.fromarray(preview.data)
+        image.thumbnail((limit, limit), Image.Resampling.BILINEAR)
+        if image.getexif().get(274, 1) != 1:
+            image = ImageOps.exif_transpose(image)
+        elif flip in (3, 5, 6):
+            image = image.transpose({3: Image.Transpose.ROTATE_180, 5: Image.Transpose.ROTATE_90,
+                                     6: Image.Transpose.ROTATE_270}[flip])
+        w, h = raw.sizes.iwidth, raw.sizes.iheight
+        if flip in (5, 6):
+            w, h = h, w
+        size = (w, h) if w and h and abs(w/h-image.width/image.height) < .025 else image.size
+        return srgb(image), size
+
+
 def load_pixels(path, thumbnail=False):
     if is_raw(path):
         import rawpy
+        if thumbnail:
+            try:
+                return raw_preview(path, 320)[0]
+            except (rawpy.LibRawError, OSError, ValueError):
+                pass
         try:
-            # Opening a Python stream preserves Unicode Windows paths with all LibRaw builds.
-            with open(path, 'rb') as stream, rawpy.imread(stream) as raw:
-                if thumbnail:
-                    try:
-                        preview = raw.extract_thumb()
-                        if preview.format == rawpy.ThumbFormat.JPEG:
-                            return ImageOps.exif_transpose(Image.open(BytesIO(preview.data))).convert('RGB')
-                        return Image.fromarray(preview.data).convert('RGB')
-                    except (rawpy.LibRawError, OSError):
-                        pass
+            with rawpy.RawPy() as raw:
+                open_raw(raw, path)
+                raw.unpack()
                 return Image.fromarray(raw.postprocess(use_camera_wb=True, half_size=thumbnail,
                                                        output_color=rawpy.ColorSpace.sRGB, output_bps=8))
         except (rawpy.LibRawFileUnsupportedError, rawpy.LibRawNotImplementedError):
@@ -287,14 +322,18 @@ def load_pixels(path, thumbnail=False):
         if thumbnail:
             jpeg.draft('RGB', (320, 320))
         image = ImageOps.exif_transpose(jpeg)
-        icc = image.info.get('icc_profile')
-        if icc:
-            from PIL import ImageCms
-            try:
-                return ImageCms.profileToProfile(image, BytesIO(icc), ImageCms.createProfile('sRGB'), outputMode='RGB')
-            except (ImageCms.PyCMSError, OSError, ValueError):
-                pass
-        return image.convert('RGB')
+        return srgb(image)
+
+
+def srgb(image):
+    icc = image.info.get('icc_profile')
+    if icc:
+        from PIL import ImageCms
+        try:
+            return ImageCms.profileToProfile(image, BytesIO(icc), ImageCms.createProfile('sRGB'), outputMode='RGB')
+        except (ImageCms.PyCMSError, OSError, ValueError):
+            pass
+    return image.convert('RGB')
 
 
 def thumbnail(path):
@@ -309,12 +348,19 @@ class Frame:
     blur: QImage
     histogram: list
     metadata: Metadata
+    native_size: tuple
+    preview: bool = False
 
 
-def load_frame(path, companion=None):
-    image = load_pixels(path)
-    sample = image.copy()
-    sample.thumbnail((512, 512), Image.Resampling.BILINEAR)
+def load_frame(path, companion=None, preview=False):
+    if preview:
+        image, native_size = raw_preview(path, 2560)
+    else:
+        image = load_pixels(path)
+        native_size = image.size
+    scale = min(1, 512/max(image.size))
+    sample = image.resize(tuple(max(1, round(n*scale)) for n in image.size),
+                          Image.Resampling.BILINEAR, reducing_gap=2)
     rgb = np.asarray(sample)
     luma = (rgb.astype('uint32') @ np.array([2126, 7152, 722], dtype='uint32')+5000)//10000
     histogram = [np.bincount(rgb[:,:,i].ravel(), minlength=256).tolist() for i in range(3)]
@@ -330,8 +376,8 @@ def load_frame(path, companion=None):
                 rows[key] = fallback.rows[key]
         if point is None and fallback.focus and abs(fallback.focus[-1] - image.width/image.height) < 0.025:
             point = fallback.focus
-    rows['分辨率'] = f'{image.width} × {image.height}'
-    return Frame(to_qimage(image), blur, histogram, Metadata(rows, point, info.burst))
+    rows['预览尺寸' if preview else '分辨率'] = f'{image.width} × {image.height}'
+    return Frame(to_qimage(image), blur, histogram, Metadata(rows, point, info.burst), native_size, preview)
 
 
 # Nikon LensData lookup bytes, as used in GUI/NikonLensDistance.swift.
