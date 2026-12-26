@@ -305,11 +305,14 @@ class Window(QMainWindow):
             self.rule_checks.append(check)
         controls.addWidget(self.custom_rules)
         self.custom_rules.hide()
+        self.timelapse = QCheckBox('延时模式 · 至少 12 帧的间隔拍摄分组存入同级「项目名LRT001」等目录')
+        self.timelapse.toggled.connect(self.change_rules)
         self.travel = QCheckBox('旅行模式 · 按 EXIF 拍摄日期分组')
         self.dry = QCheckBox('演练模式 · 预演结果')
         self.travel.toggled.connect(self.change_rules)
         self.dry.toggled.connect(self.update_organizer)
         controls.addWidget(self.travel)
+        controls.addWidget(self.timelapse)
         controls.addWidget(self.dry)
         body.addWidget(card)
         self.preview = label('', 'summary', True)
@@ -536,7 +539,7 @@ class Window(QMainWindow):
     @property
     def options(self):
         mode = MODES[self.mode_buttons.checkedId()]
-        return 'normal' if mode == 'shadow' else mode, [str(i) for i,c in enumerate(self.rule_checks,1) if c.isChecked()], self.travel.isChecked()
+        return 'normal' if mode == 'shadow' else mode, [str(i) for i,c in enumerate(self.rule_checks,1) if c.isChecked()], self.travel.isChecked(), self.timelapse.isChecked() and mode != "shadow"
 
     def show_page(self, page):
         if page != 1 and self.scope == 3:
@@ -956,12 +959,12 @@ class Window(QMainWindow):
         if not self.root or self.busy:
             return
         root = self.root
-        mode,rules,travel = self.options
+        mode,rules,travel,lrt = self.options
         self.load_error = False
         self.frame_cache.clear()
         self.thumb_cache.clear()
         self.loading_path = None
-        self.begin_io('正在读取影像项目…',lambda: ops.scan(core.safe_resolve_dir(str(root)),mode,rules,travel),self.scan_complete)
+        self.begin_io('正在读取影像项目…',lambda: ops.scan(core.safe_resolve_dir(str(root)),mode,rules,travel,lrt),self.scan_complete)
 
     def scan_complete(self, result, error):
         if error:
@@ -995,7 +998,7 @@ class Window(QMainWindow):
         if self.busy:
             return
         targets = [p['path'] for p in self.projects if path is None or p['path'] == path]
-        mode,rules,travel = self.options
+        mode,rules,travel,lrt = self.options
 
         def work():
             results, failures = [], []
@@ -1032,7 +1035,7 @@ class Window(QMainWindow):
         if self.root is None or self.library is None or self.busy:
             return
         root = self.root
-        mode,rules,travel = self.options
+        mode,rules,travel,lrt = self.options
 
         def update(preview,error):
             if error:
@@ -1040,14 +1043,14 @@ class Window(QMainWindow):
             else:
                 self.library['preview'] = preview
 
-        self.begin_io('正在预检查…',lambda:core.preview_scan(root,core.resolve_effective_rules(mode,set(rules)),travel),update)
+        self.begin_io('正在预检查…',lambda:core.preview_scan(root,core.resolve_effective_rules(mode,set(rules)),travel,lrt),update)
 
     def confirm_organize(self):
         if self.mode_buttons.checkedId() == 3:
             self.organize()
             return
         action = '演练' if self.dry.isChecked() else '整理'
-        if self.root and QMessageBox.question(self,'开始'+action,f'对所选项目执行{action}？\n{self.root}') == QMessageBox.StandardButton.Yes:
+        if self.root and QMessageBox.question(self,'开始'+action,f'对所选项目执行{action}？\n{self.root}\n{self.preview.text()}') == QMessageBox.StandardButton.Yes:
             self.organize()
 
     def confirm_undo(self):
@@ -1059,12 +1062,12 @@ class Window(QMainWindow):
         if self.root is None:
             return
         root = self.root
-        mode,rules,travel = self.options
+        mode,rules,travel,lrt = self.options
         dry = self.dry.isChecked()
         if self.mode_buttons.checkedId() == 3 and not undo:
             def prepare():
                 ops.create_shadow(root)
-                return ops.scan(root,mode,rules,travel)
+                return ops.scan(root,mode,rules,travel,lrt)
             def ready(library,error):
                 if error:
                     self.report(error)
@@ -1078,8 +1081,8 @@ class Window(QMainWindow):
 
         def work():
             progress = lambda done,total,name:self.tasks.progress.emit(name,done/max(1,total))
-            stats = ops.undo(root) if undo else ops.organize(root,mode,rules,travel,dry,progress)
-            return ops.scan(root,mode,rules,travel),stats
+            stats = ops.undo(root) if undo else ops.organize(root,mode,rules,travel,dry,progress,lrt)
+            return ops.scan(root,mode,rules,travel,lrt),stats
 
         def finished(result,error):
             if error:
@@ -1116,6 +1119,12 @@ class Window(QMainWindow):
         pre = lib['preview']
         planned = sum(value for key,value in pre.items() if key.startswith('will_rule'))
         options = f'    ·    日期分组 {pre["travel_date_folders"]}' if self.travel.isChecked() else ''
+        if self.timelapse.isChecked():
+            options += f'\n延时 {pre.get("lrt_sequences",0)} 组 · {pre.get("lrt_frames",0)} 帧 · {pre.get("lrt_files",0)} 个文件 → 同级目录 {self.root.name}LRT…'
+            groups = [f"LRT{k[10:]} · {v} 帧" for k,v in pre.items() if k.startswith("lrt_group_")]
+            self.preview.setToolTip("\n".join(groups))
+        else:
+            self.preview.setToolTip("")
         self.preview.setText(f'整理预览   待检查 {pre["total_scanned"]} · 预计处理 {planned} · 不支持 {pre["unsupported"]}{options}')
         self.run_button.setText('开始演练' if self.dry.isChecked() else '开始整理')
         self.run_button.setEnabled(not self.busy and planned>0)
@@ -1123,6 +1132,7 @@ class Window(QMainWindow):
         shadow = self.mode_buttons.checkedId() == 3
         self.custom_rules.setVisible(self.mode_buttons.checkedId() == 2)
         self.travel.setVisible(not shadow)
+        self.timelapse.setVisible(not shadow)
         self.dry.setVisible(not shadow)
         self.preview_button.setVisible(not shadow)
         if shadow:
@@ -1131,7 +1141,7 @@ class Window(QMainWindow):
                                  + ('\n'+pool['path'] if pool else ''))
             self.run_button.setText('同步影子目录并选片' if pool else '创建影子待删池并选片')
             self.run_button.setEnabled(not self.busy)
-        for widget in [self.travel,self.dry,self.custom_rules,*self.mode_buttons.buttons()]:
+        for widget in [self.travel,self.timelapse,self.dry,self.custom_rules,*self.mode_buttons.buttons()]:
             widget.setEnabled(not self.busy)
 
     def update_records(self):
@@ -1552,7 +1562,7 @@ class Window(QMainWindow):
         paths = ops.selected_paths(photo,self.scope_name)
         pool = self.pool
         preferred = self.photos[index+1] if index+1<len(self.photos) else self.photos[index-1] if index>0 else None
-        mode,rules,travel = self.options
+        mode,rules,travel,lrt = self.options
         if self.filmstrip.isVisible() and not (pool and stage):
             tile = self.tiles[3]
             rect = QRectF(tile.rect()).adjusted(4,4,-4,-17)
@@ -1572,7 +1582,7 @@ class Window(QMainWindow):
                 ops.restore_pool(root,paths)
             else:
                 ops.stage(root,photo,paths)
-            return ops.scan(root,mode,rules,travel)
+            return ops.scan(root,mode,rules,travel,lrt)
 
         def done(library,error):
             if error:
@@ -1638,11 +1648,11 @@ class Window(QMainWindow):
 
     def mutate_and_scan(self,mutation,summary,description='正在恢复文件…',rescan_on_error=False):
         root = self.root
-        mode,rules,travel = self.options
+        mode,rules,travel,lrt = self.options
 
         def work():
             changed = mutation(root)
-            current = ops.scan(root,mode,rules,travel) if root and root.is_dir() else None
+            current = ops.scan(root,mode,rules,travel,lrt) if root and root.is_dir() else None
             return current,changed
 
         def done(result,error):

@@ -67,9 +67,9 @@ def without_paths(library, paths, pool):
     return result
 
 
-def organize(root, mode, rules, travel, dry, progress=None):
+def organize(root, mode, rules, travel, dry, progress=None, timelapse=False):
     result, _, _ = core.organize_folder(root, mode, set(rules), dry_run=dry,
-                                        verbose=False, travel_mode=travel, progress_callback=progress)
+                                        verbose=False, travel_mode=travel, progress_callback=progress,timelapse=timelapse)
     return asdict(result)
 
 
