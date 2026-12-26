@@ -25,6 +25,8 @@ NIKONFILTER - 纯 CLI 版（交互向导 + 预检查确认 + 进度条 + JSON �
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
+from statistics import median
 import json
 import os
 import shutil
@@ -197,7 +199,7 @@ def read_tiff_ascii_tag(
     ifd_offset: int,
     tag_id: int,
     endian: str,
-    visited: Optional[Set[int]] = None,
+    visited: Optional[Set[int]] = None, ascii_text=False,
 ) -> Optional[str]:
     visited = visited or set()
     if ifd_offset in visited:
@@ -237,6 +239,8 @@ def read_tiff_ascii_tag(
                 if value_pos < 0 or value_pos + count > len(data):
                     return None
                 raw_value = data[value_pos : value_pos + count]
+            if ascii_text:
+                return raw_value.split(b"\0",1)[0].decode("ascii","replace").strip()
             return parse_exif_datetime_value(raw_value)
 
     return None
@@ -440,6 +444,11 @@ def iter_files_recursive(root: Path, excluded_dirs: Set[Path], include_shadow: b
             dpath = cur / d
             if dpath.is_symlink() or (sys.platform == 'win32' and getattr(dpath, 'is_junction', lambda: False)()):
                 continue
+            # Reorganizing the parent must not consume a previous LRT output.
+            project, separator, index = d.rpartition("LRT")
+            if (not include_shadow and separator and project and index.isdigit() and len(index)>=3
+                    and (cur/project/LOG_DIR_NAME).is_dir()):
+                continue
             if not include_shadow and is_shadow_directory(dpath):
                 continue
             if is_hidden(dpath) or is_mirror_directory(dpath):
@@ -524,12 +533,137 @@ def resolve_effective_rules(mode: str, selected_rules: Set[str]) -> Set[str]:
 # -----------------------------
 # 预检查
 # -----------------------------
-def preview_scan(root: Path, rules: Set[str], travel_mode: bool = False) -> Dict[str, int]:
-    files = collect_candidates(root)
+def capture_info(path):
+    """Original camera clock only. File dates change during imports."""
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(65536)
+            for attempt in range(2):
+                marker = data.find(b"Exif\0\0")
+                start = 0 if data[:2] in (b"II", b"MM") else marker + 6
+                endian = {b"II": "<", b"MM": ">"}.get(data[start:start+2])
+                if endian and (not start or marker >= 0) and start+8 <= len(data):
+                    first = struct.unpack_from(endian+"I", data, start+4)[0]
+                    exif = read_tiff_ifd_pointer(data, start, first, 0x8769, endian)
+                    if exif:
+                        def tag(key, directory=exif):
+                            return read_tiff_ascii_tag(data,start,directory,key,endian,ascii_text=True) or ""
+                        original = tag(0x9003)
+                        if original:
+                            dt = datetime.strptime(original, "%Y:%m:%d %H:%M:%S")
+                            sub = tag(0x9291)[:6]
+                            seconds = (dt-datetime(1970,1,1)).total_seconds()
+                            return (seconds + (float("0."+sub) if sub.isdigit() else 0),
+                                    tag(0x0110,first), tag(0xa431))
+                if attempt == 0 and len(data) == 65536:
+                    data += stream.read(1048576-len(data))
+                else:
+                    break
+    except (OSError, ValueError, struct.error):
+        pass
+    return None
+
+
+def interval_runs(frames):
+    # Estimate a local cadence so a second recording can use another interval.
+    minimum = 12
+    i = 0
+    while i + minimum <= len(frames):
+        seed = frames[i:i+minimum]
+        gaps = [b[0]-a[0] for a,b in zip(seed,seed[1:])]
+        step = median(gaps)
+        tolerance = min(0.65, max(0.12, step*0.06))
+        def deviation(gap):
+            if abs(gap-step)<=tolerance:
+                return 0
+            # Whole-second EXIF clocks sometimes round a frame up or down.
+            if step >= 3 and abs(gap-step)<=1.05:
+                return 1
+            return 99
+        errors = [deviation(g) for g in gaps]
+        if not 0.95 <= step <= 86400 or sum(errors)>2:
+            i += 1
+            continue
+        end = i+minimum
+        while end < len(frames):
+            delta = frames[end][0]-frames[end-1][0]
+            error = deviation(delta)
+            if error == 99 and abs(delta-2*step)<=tolerance and end+2<len(frames):
+                # Bridge a single dropped frame only if the same cadence resumes.
+                if all(deviation(frames[k+1][0]-frames[k][0])==0 for k in (end,end+1)):
+                    error = 2
+            errors = errors[1:] + [error]
+            if sum(errors)>2:
+                break
+            end += 1
+        yield frames[i:end]
+        i = end
+
+
+def timelapse_plan(root, rules):
+    if not rules.intersection({"1","2"}) or root.parent == root:
+        return {}
+    groups = defaultdict(list)
+    sidecars = defaultdict(list)
+    for path in iter_files_recursive(root,set(),include_shadow=False):
+        if path.suffix.lower() in {".xmp",".acr"}:
+            sidecars[path.parent,path.stem.casefold()].append(path)
+        if {"J":"1","R":"2"}.get(classify_file(path)) in rules:
+            groups[path.stem.casefold()].append(path)
+    streams = defaultdict(list)
+    for stem, paths in groups.items():
+        by_folder = defaultdict(list)
+        for path in paths:
+            by_folder[path.parent].append(path)
+        # Unambiguous split JPEG/RAW pairs may already live in category folders.
+        metadata = {}
+        if (len(paths)==2 and len(by_folder)==2 and len({classify_file(p) for p in paths})==2
+                and not any("export" in p.parent.name.lower() for p in paths)):
+            a,b = map(capture_info,paths)
+            metadata = dict(zip(paths,(a,b)))
+            if a and b and abs(a[0]-b[0]) < 1 and a[1]==b[1] and (not a[2] or not b[2] or a[2]==b[2]):
+                by_folder = {next(p.parent for p in paths if classify_file(p)=="R"): paths}
+        for folder, pair in by_folder.items():
+            pair.sort(key=lambda p:(classify_file(p)!="R",p.name))
+            if len(pair)!=len({classify_file(p) for p in pair}):
+                continue
+            info = next((v for p in pair if (v:=(metadata[p] if p in metadata else capture_info(p)))), None)
+            if info:
+                stamp, model, serial = info
+                streams[folder,model,serial].append((stamp,stem,pair))
+    runs = [run for frames in streams.values() for run in interval_runs(sorted(frames))]
+    plan = {}
+    number = 0
+    for run in sorted(runs,key=lambda r:r[0]):
+        while True:
+            number += 1
+            dest = root.with_name(f"{root.name}LRT{number:03d}")
+            if not os.path.lexists(dest):
+                break
+        for _,_,pair in run:
+            for path in pair:
+                plan[path] = dest
+                if classify_file(path)=="R":
+                    for sidecar in sidecars[path.parent,path.stem.casefold()]:
+                        plan[sidecar] = dest
+    return plan
+
+
+def organization_inputs(root,rules,travel_mode,timelapse):
+    plan = timelapse_plan(root,rules) if timelapse else {}
+    files = list(dict.fromkeys([*collect_candidates(root), *plan]))
+    dates = build_photo_date_map((p for p in files if p not in plan),travel_mode)
+    return files,dates,plan
+
+
+def preview_scan(root: Path, rules: Set[str], travel_mode=False, timelapse=False, *, inputs=None) -> Dict[str,int]:
+    files,photo_dates,plan = inputs or organization_inputs(root,rules,travel_mode,timelapse)
     raw_video_stems = collect_raw_video_stems(files)
-    photo_dates = build_photo_date_map(files, travel_mode)
     counts = {
         "total_scanned": len(files),
+        "lrt_sequences": len(set(plan.values())),
+        "lrt_frames": len({(dest,p.stem.casefold()) for p,dest in plan.items()}),
+        "lrt_files": len(plan),
         "jpg": 0,
         "nef": 0,
         "raw_photos": 0,
@@ -574,6 +708,9 @@ def preview_scan(root: Path, rules: Set[str], travel_mode: bool = False) -> Dict
         if is_proxy:
             counts["proxy_mp4"] += 1
 
+        if kind == "OTHER" and f in plan:
+            counts["will_rule2_sidecars"] = counts.get("will_rule2_sidecars",0)+1
+            continue
         if kind == "OTHER":
             counts["unsupported"] += 1
             continue
@@ -581,7 +718,7 @@ def preview_scan(root: Path, rules: Set[str], travel_mode: bool = False) -> Dict
         if kind == "J":
             counts["will_rule1_jpg"] += 1 if "1" in rules else 0
             counts["will_skip_by_rule"] += 0 if "1" in rules else 1
-            if travel_mode and "1" in rules:
+            if travel_mode and f not in plan and "1" in rules:
                 if f in photo_dates:
                     counts["travel_jpg_dated"] += 1
                 else:
@@ -591,7 +728,7 @@ def preview_scan(root: Path, rules: Set[str], travel_mode: bool = False) -> Dict
         if kind == "R":
             counts["will_rule2_raw"] += 1 if "2" in rules else 0
             counts["will_skip_by_rule"] += 0 if "2" in rules else 1
-            if travel_mode and "2" in rules:
+            if travel_mode and f not in plan and "2" in rules:
                 if f in photo_dates:
                     counts["travel_raw_dated"] += 1
                 else:
@@ -623,6 +760,12 @@ def preview_scan(root: Path, rules: Set[str], travel_mode: bool = False) -> Dict
                 counts["will_skip_by_rule"] += 1
             continue
 
+    if plan:
+        sequence_frames = defaultdict(set)
+        for path,folder in plan.items():
+            sequence_frames[folder].add(path.stem.casefold())
+        for folder,frames in sequence_frames.items():
+            counts["lrt_group_"+folder.name[len(root.name)+3:]] = len(frames)
     if travel_mode:
         counts["travel_date_folders"] = len(set(photo_dates.values()))
 
@@ -853,6 +996,8 @@ def print_preview(
     print_kv("目录", str(root))
     print_kv("模式", MODE_LABELS.get(mode, mode))
     print_kv("旅行模式", "开启" if travel_mode else "关闭")
+    if pre.get("lrt_sequences"):
+        print_kv("延时", f'{pre["lrt_sequences"]} 组 · {pre["lrt_frames"]} 帧 · {pre["lrt_files"]} 个文件 → {root}LRT…')
     print_kv("规则", str(sorted(rules)))
     print_kv("演练模式", str(dry_run))
     print("-" * 72)
@@ -975,16 +1120,17 @@ def organize_folder(
     verbose: bool = True,
     travel_mode: bool = False,
     progress_callback=None,
+    timelapse=False,
 ) -> Tuple[ActionResult, Dict[str, int], Optional[Path]]:
     result = ActionResult()
     targets = build_target_dirs(root)
     rules = resolve_effective_rules(mode, selected_rules)
-    candidates = collect_candidates(root)
+    inputs = organization_inputs(root,rules,travel_mode,timelapse)
+    candidates,photo_dates,plan = inputs
     raw_video_stems = collect_raw_video_stems(candidates)
-    photo_dates = build_photo_date_map(candidates, travel_mode)
     total = len(candidates)
 
-    pre = preview_scan(root, rules, travel_mode=travel_mode)
+    pre = preview_scan(root, rules, travel_mode=travel_mode, inputs=inputs)
     entries: List[LogEntry] = []
 
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -994,7 +1140,7 @@ def organize_folder(
         timestamp=now_iso(),
         root=str(root),
         mode=mode,
-        mode_label=MODE_LABELS.get(mode, mode),
+        mode_label=MODE_LABELS.get(mode, mode) + (" · 延时" if timelapse else ""),
         travel_mode=travel_mode,
         rules=sorted(rules),
         dry_run=dry_run,
@@ -1006,6 +1152,19 @@ def organize_folder(
     if verbose:
         progress_line(0, total, "开始...")
 
+    if not dry_run:
+        created = []
+        try:
+            for dest in dict.fromkeys(plan.values()):
+                dest.mkdir()  # reserve exclusively before moving any files
+                created.append(dest)
+        except OSError:
+            for directory in created:
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+            raise
     ensure_red_reserved_dirs(targets, rules, candidates, dry_run)
 
     for idx, f in enumerate(candidates, start=1):
@@ -1013,6 +1172,14 @@ def organize_folder(
             progress_callback(idx, total, f.name)
         kind = classify_file(f)
         is_proxy = is_raw_video_proxy(f, raw_video_stems)
+
+        if f in plan:
+            ok,_ = move_file_and_record(f,plan[f],dry_run,entries)
+            result.moved += int(ok)
+            result.errors += int(not ok)
+            if verbose:
+                progress_line(idx,total,f"{plan[f].name} {f.name}")
+            continue
 
         if kind == "OTHER":
             result.skipped += 1
@@ -1169,6 +1336,14 @@ def undo_last_execution(root: Path, verbose: bool = True) -> UndoResult:
             if verbose:
                 progress_line(idx, total, f"失败 {src_now.name}")
 
+    if log_obj.preview.get("lrt_sequences"):
+        for folder in {Path(e.dst_after).parent for e in entries if e.reverted}:
+            prefix = root.name+"LRT"
+            if folder.parent == root.parent and folder.name.startswith(prefix) and folder.name[len(prefix):].isdigit():
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
     update_log_file(log_path, log_obj)
     return result
 
@@ -1335,6 +1510,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_pre.add_argument("--dry-run", action="store_true", help="仅用于显示，不影响统计")
 
+    for command in (p_pre,p_run):
+        command.add_argument("--timelapse",action="store_true",help="按拍摄间隔将序列归入项目同级 LRT 目录")
     # undo
     p_undo = sub.add_parser("undo", help="撤销上次执行")
     p_undo.add_argument("--folder", required=True, help="待撤销目录（用于定位日志）")
@@ -1359,7 +1536,7 @@ def cmd_preview(args: argparse.Namespace) -> int:
     root = safe_resolve_dir(args.folder)
     selected = resolve_rules_from_args(args.mode, args.rules)
     effective = resolve_effective_rules(args.mode, selected)
-    pre = preview_scan(root, effective, travel_mode=args.travel)
+    pre = preview_scan(root, effective, travel_mode=args.travel, timelapse=args.timelapse)
     print_preview(pre, effective, args.mode, root, args.dry_run, args.travel)
     return 0
 
@@ -1369,7 +1546,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     selected = resolve_rules_from_args(args.mode, args.rules)
     effective = resolve_effective_rules(args.mode, selected)
 
-    pre = preview_scan(root, effective, travel_mode=args.travel)
+    pre = preview_scan(root, effective, travel_mode=args.travel, timelapse=args.timelapse)
     print_preview(pre, effective, args.mode, root, args.dry_run, args.travel)
 
     if not args.confirm:
@@ -1384,7 +1561,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         selected_rules=selected,
         dry_run=args.dry_run,
         verbose=not args.quiet,
-        travel_mode=args.travel,
+        travel_mode=args.travel, timelapse=args.timelapse,
     )
     elapsed = time.time() - started
 

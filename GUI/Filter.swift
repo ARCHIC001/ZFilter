@@ -141,6 +141,7 @@ enum ProjectReadState { case ready, loading, failed }
     @Published var page = 0
     @Published var mode = "normal"
     @Published var travel = false
+    @Published var timelapse = false
     @Published var dry = false
     @Published var rules: Set<String> = ["1", "2", "3", "4"]
     @Published var preview: [String: Int] = [:]
@@ -315,7 +316,7 @@ enum ProjectReadState { case ready, loading, failed }
         Task { await loadLibrary() }
     }
     func request(_ action: String, rootOverride: String? = nil, timeout: TimeInterval? = nil) async throws -> [String: Any] {
-        let req: [String: Any] = ["action": action, "root": rootOverride ?? root, "mode": mode == "shadow" ? "normal" : mode, "rules": Array(rules), "travel": travel, "dry": dry]
+        let req: [String: Any] = ["action": action, "root": rootOverride ?? root, "mode": mode == "shadow" ? "normal" : mode, "rules": Array(rules), "travel": travel, "timelapse": timelapse && mode != "shadow" && rootOverride == nil, "dry": dry]
         let input = try JSONSerialization.data(withJSONObject: req)
         let script = bridgeOverrideForTests ?? Bundle.main.resourceURL!.appendingPathComponent("filter_bridge.py").path
         return try await withCheckedThrowingContinuation { continuation in
@@ -462,7 +463,7 @@ enum ProjectReadState { case ready, loading, failed }
     }
     func preflight() async {
         guard !root.isEmpty, !working else { return }
-        busy = true; defer { busy = false }
+        busy = true; status = timelapse ? "正在分析拍摄间隔…" : "正在预检查…"; defer { busy = false }
         do { preview = try await request("preview").mapValues { $0 as? Int ?? 0 }; status = "预检查已更新 · 在下方确认整理" }
         catch { self.error = error.localizedDescription }
     }
@@ -812,9 +813,9 @@ struct ContentView: View {
             }
         }
         .alert("ZFilter", isPresented: Binding(get: { m.error != nil }, set: { if !$0 { m.error = nil } })) { Button("好") { m.error = nil } } message: { Text(m.error ?? "") }
-        .confirmationDialog(m.dry ? "开始演练？文件不会移动。" : "整理所选目录及其子文件夹中的素材？输出将写入：\n" + m.root + "\n可通过整理日志撤销。", isPresented: $confirmRun, titleVisibility: .visible) { Button(m.dry ? "开始演练" : "开始整理") { Task { await m.run() } } }
+        .confirmationDialog(m.dry ? "开始演练？文件不会移动。" : "整理所选目录及其子文件夹中的素材？输出将写入：\n" + m.root + (m.timelapse ? "\n" + lrtSummary : "") + "\n可通过整理日志撤销。", isPresented: $confirmRun, titleVisibility: .visible) { Button(m.dry ? "开始演练" : "开始整理") { Task { await m.run() } } }
         .confirmationDialog("撤销最近一次整理，将文件移回原目录？", isPresented: $confirmUndo, titleVisibility: .visible) { Button("撤销整理") { Task { await m.run(true) } } }
-        .onChange(of: m.mode) { _, _ in m.schedulePreview() }.onChange(of: m.travel) { _, _ in m.schedulePreview() }.onChange(of: m.rules) { _, _ in m.schedulePreview() }
+        .onChange(of: m.mode) { _, _ in m.schedulePreview() }.onChange(of: m.timelapse) { _, _ in m.schedulePreview() }.onChange(of: m.travel) { _, _ in m.schedulePreview() }.onChange(of: m.rules) { _, _ in m.schedulePreview() }
         .onChange(of: m.appearance, initial: true) { _, appearance in NSApp.appearance = appearance.native }
         .onChange(of: m.root,initial: true) { _, root in expandedProject = root }
         .onAppear { installKeys() }
@@ -1073,6 +1074,12 @@ struct ContentView: View {
                     }
                     Divider().overlay(Color.primary.opacity(0.08))
                     Toggle(isOn: $m.travel) { VStack(alignment: .leading, spacing: 5) { Text("旅行模式").font(.system(size: 13, weight: .medium)); Text("按 EXIF 拍摄日期整理 JPEG 与 RAW；无日期素材保留在分类根目录。") .font(.system(size: 11)).foregroundStyle(.secondary) } }.toggleStyle(.switch)
+                    Toggle(isOn: $m.timelapse) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("延时模式").font(.system(size: 13, weight: .medium))
+                            Text("识别至少 12 帧的稳定间隔拍摄。每段存入项目同级的「项目名LRT001」等目录，RAW 同名 XMP 和 ACR 随片移动。").font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                    }.toggleStyle(.switch)
                     Toggle(isOn: $m.dry) { VStack(alignment: .leading, spacing: 5) { Text("演练模式").font(.system(size: 13, weight: .medium)); Text("查看执行结果，不移动文件，不写入整理日志。") .font(.system(size: 11)).foregroundStyle(.secondary) } }.toggleStyle(.switch)
                     }
                 }.padding(24).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 18)).disabled(m.busy)
@@ -1082,7 +1089,20 @@ struct ContentView: View {
                     }.buttonStyle(.glassProminent).tint(accent).disabled(m.working)
                 } else {
                 if !m.preview.isEmpty {
-                    VStack(alignment: .leading, spacing: 9) { Text("整理预览").font(.headline); Text("待检查文件 \(m.preview["total_scanned"] ?? 0) · 预计处理 \(planned) · 不支持 \(m.preview["unsupported"] ?? 0) · 按规则跳过 \(m.preview["will_skip_by_rule"] ?? 0)"); if m.travel { Text("日期分组 \(m.preview["travel_date_folders"] ?? 0) · 无日期 JPEG \(m.preview["travel_jpg_undated"] ?? 0) / RAW \(m.preview["travel_raw_undated"] ?? 0)") } }.font(.system(size: 12)).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 9) { Text("整理预览").font(.headline); if m.timelapse {
+                            Text(lrtSummary).foregroundStyle(.primary)
+                            if !lrtGroups.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack {
+                                        ForEach(lrtGroups,id: \.self) { key in
+                                            Text("LRT" + key.dropFirst(10) + " · " + String(m.preview[key] ?? 0) + " 帧")
+                                                .monospacedDigit().padding(.horizontal,10).padding(.vertical,6)
+                                                .background(Color.primary.opacity(0.06),in: Capsule())
+                                        }
+                                    }
+                                }
+                            }
+                        }; Text("待检查文件 \(m.preview["total_scanned"] ?? 0) · 预计处理 \(planned) · 不支持 \(m.preview["unsupported"] ?? 0) · 按规则跳过 \(m.preview["will_skip_by_rule"] ?? 0)"); if m.travel { Text("日期分组 \(m.preview["travel_date_folders"] ?? 0) · 无日期 JPEG \(m.preview["travel_jpg_undated"] ?? 0) / RAW \(m.preview["travel_raw_undated"] ?? 0)") } }.font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 12) {
                     Button { Task { await m.preflight() } } label: { Label("预检查", systemImage: "checkmark.shield").padding(6) }.buttonStyle(.glass)
@@ -1095,6 +1115,12 @@ struct ContentView: View {
                 if m.busy { HStack { ProgressView().controlSize(.small); Text(m.status).font(.system(size: 11)) }; ProgressView(value: m.progress).tint(accent) }
             }.padding(36)
         }
+    }
+    var lrtGroups: [String] { m.preview.keys.filter { $0.hasPrefix("lrt_group_") }.sorted() }
+    var lrtSummary: String {
+        let count = m.preview["lrt_sequences"] ?? 0
+        let name = URL(fileURLWithPath: m.root).lastPathComponent
+        return count == 0 ? "未识别到稳定间隔序列" : "延时 \(count) 组 · \(m.preview["lrt_frames"] ?? 0) 帧 · \(m.preview["lrt_files"] ?? 0) 个文件 → 同级目录 \(name)LRT…"
     }
     var planned: Int { m.preview.filter { $0.key.hasPrefix("will_rule") }.values.reduce(0,+) }
     func stat(_ title: String, _ count: Int, _ icon: String, bytes: Int64? = nil, hue: FilterPalette = .blue) -> some View {

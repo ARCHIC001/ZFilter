@@ -62,7 +62,7 @@ def create_shadow(root):
     return pool
 
 
-def scan(root, mode="normal", rules=None, travel=False):
+def scan(root, mode="normal", rules=None, travel=False, timelapse=False):
     root = root.resolve()
     if core.is_mirror_directory(root):
         raise ValueError('这是影子待删池，请打开与它并列的原始素材文件夹。')
@@ -233,7 +233,7 @@ def scan(root, mode="normal", rules=None, travel=False):
                 history.append({'id': d['run_id'], 'timestamp': d['timestamp'], 'mode': d['mode_label'], 'moved': d['stats'].get('moved', 0), 'path': str(p)})
             except (OSError, ValueError, KeyError):
                 pass
-    preview = core.preview_scan(root, core.resolve_effective_rules(mode, set(rules or [])), travel)
+    preview = core.preview_scan(root, core.resolve_effective_rules(mode, set(rules or [])), travel, timelapse)
     # Completion is independent of which custom rules are currently selected.
     pending = sum(core.classify_file(p) != 'OTHER' for p in core.collect_candidates(root))
     organized = has_moves and pending == 0
@@ -270,21 +270,22 @@ def main():
     action = req['action']
     mode = req.get('mode', 'normal')
     rules = set(req.get('rules', ['1', '2', '3', '4']))
+    timelapse = req.get("timelapse",False)
     travel = req.get('travel', False)
     if action == 'scan':
-        emit(scan(root, mode, rules, travel))
+        emit(scan(root, mode, rules, travel, timelapse))
     elif action == 'shadow':
         create_shadow(root)
-        emit(scan(root, mode, rules, travel))
+        emit(scan(root, mode, rules, travel, timelapse))
     elif action == 'preview':
-        emit(core.preview_scan(root, core.resolve_effective_rules(mode, rules), travel))
+        emit(core.preview_scan(root, core.resolve_effective_rules(mode, rules), travel, timelapse))
     elif action == 'run':
         def progress(current, total, name):
             emit({'progress': current / max(total, 1), 'name': name})
-        result, preview, log = core.organize_folder(root, mode, rules, dry_run=req.get('dry', False), verbose=False, travel_mode=travel, progress_callback=progress)
-        emit({'result': asdict(result), 'preview': preview, 'log': str(log) if log else None, 'library': scan(root, mode, rules, travel)})
+        result, preview, log = core.organize_folder(root, mode, rules, dry_run=req.get('dry', False), verbose=False, travel_mode=travel, progress_callback=progress, timelapse=timelapse)
+        emit({'result': asdict(result), 'preview': preview, 'log': str(log) if log else None, 'library': scan(root, mode, rules, travel, timelapse)})
     elif action == 'undo':
-        emit({'result': asdict(core.undo_last_execution(root, verbose=False)), 'library': scan(root, mode, rules, travel)})
+        emit({'result': asdict(core.undo_last_execution(root, verbose=False)), 'library': scan(root, mode, rules, travel, timelapse)})
     else:
         raise ValueError('未知操作')
 
