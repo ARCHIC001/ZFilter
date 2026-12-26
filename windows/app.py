@@ -305,7 +305,7 @@ class Window(QMainWindow):
             self.rule_checks.append(check)
         controls.addWidget(self.custom_rules)
         self.custom_rules.hide()
-        self.timelapse = QCheckBox('延时模式 · 至少 12 帧的间隔拍摄分组存入同级「项目名LRT001」等目录')
+        self.timelapse = QCheckBox('延时模式 · 至少 12 帧的间隔拍摄存入项目内「项目名LRT001」的 Jpg、Raw 子目录')
         self.timelapse.toggled.connect(self.change_rules)
         self.travel = QCheckBox('旅行模式 · 按 EXIF 拍摄日期分组')
         self.dry = QCheckBox('演练模式 · 预演结果')
@@ -1120,7 +1120,7 @@ class Window(QMainWindow):
         planned = sum(value for key,value in pre.items() if key.startswith('will_rule'))
         options = f'    ·    日期分组 {pre["travel_date_folders"]}' if self.travel.isChecked() else ''
         if self.timelapse.isChecked():
-            options += f'\n延时 {pre.get("lrt_sequences",0)} 组 · {pre.get("lrt_frames",0)} 帧 · {pre.get("lrt_files",0)} 个文件 → 同级目录 {self.root.name}LRT…'
+            options += f'\n延时 {pre.get("lrt_sequences",0)} 组 · {pre.get("lrt_frames",0)} 帧 · {pre.get("lrt_files",0)} 个文件 → 项目内 {self.root.name}LRT… / Jpg、Raw'
             groups = [f"LRT{k[10:]} · {v} 帧" for k,v in pre.items() if k.startswith("lrt_group_")]
             self.preview.setToolTip("\n".join(groups))
         else:
