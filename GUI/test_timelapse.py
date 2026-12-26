@@ -22,7 +22,7 @@ def test_timelapse():
         root = base/'Trip'
         card = root/'DCIM'/'100'
         card.mkdir(parents=True)
-        existing = base/'TripLRT001'
+        existing = root/'TripLRT001'
         existing.mkdir()
         for i,t in enumerate([*range(0,80,5),*range(300,450,10),777]):
             data = exif(t)
@@ -42,14 +42,20 @@ def test_timelapse():
             stats,preview,log = core.organize_folder(root,'normal',set(),dry,False,True,timelapse=True)
             assert stats.moved==len(before) and not stats.errors and pre==preview
             if dry:
-                assert not log and not (base/'TripLRT002').exists()
+                assert not log and not (root/'TripLRT002').exists()
         assert not list(existing.iterdir())
-        assert len(list((base/'TripLRT002').iterdir()))==33
-        assert len(list((base/'TripLRT003').iterdir()))==30
+        for folder,n in [(root/'TripLRT002',16),(root/'TripLRT003',15)]:
+            assert len(list((folder/'Jpg').glob('*.JPG')))==n
+            assert len(list((folder/'Raw').glob('*.NEF')))==n
+            assert not core.collect_candidates(folder)
+            assert scan(folder)['paired']==n
+        assert (root/'TripLRT002'/'Raw'/'S2.xmp').read_bytes()==b'edit'
+        assert not core.collect_candidates(root)
+        assert scan(root)['paired']==32
         assert scan(root,timelapse=True)['preview']['lrt_frames']==0
         assert core.undo_last_execution(root,False).reverted==len(before)
         assert all(p.read_bytes()==data for p,data in before.items())
-        assert sorted(base.glob('*LRT*'))==[existing]
+        assert sorted(root.glob('*LRT*'))==[existing]
         core.organize_folder(root,'normal',set(),verbose=False)
         assert scan(root,timelapse=True)['preview']['lrt_frames']==31
         print('PASS paired, midnight, bursts, multiple runs, sidecar, travel, custom, dry run, collision, undo, re-scan')

@@ -1073,14 +1073,14 @@ struct ContentView: View {
                         ForEach(Array(zip(["1", "2", "3", "4", "5"], ["JPEG 照片", "RAW 照片", "普通视频", "NEV 与代理", "RED / R3D 与代理"])), id: \.0) { key, title in Toggle("\(key) · \(title)", isOn: Binding(get: { m.rules.contains(key) }, set: { if $0 { m.rules.insert(key) } else { m.rules.remove(key) } })).toggleStyle(.checkbox) }
                     }
                     Divider().overlay(Color.primary.opacity(0.08))
-                    Toggle(isOn: $m.travel) { VStack(alignment: .leading, spacing: 5) { Text("旅行模式").font(.system(size: 13, weight: .medium)); Text("按 EXIF 拍摄日期整理 JPEG 与 RAW；无日期素材保留在分类根目录。") .font(.system(size: 11)).foregroundStyle(.secondary) } }.toggleStyle(.switch)
+                    Toggle(isOn: $m.travel) { VStack(alignment: .leading, spacing: 5) { Text("旅行模式").font(.system(size: 13, weight: .medium)); Text("按 EXIF 拍摄日期整理 JPEG 与 RAW；无日期素材保留在分类根目录。") .font(.system(size: 11)).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading) }.toggleStyle(.switch)
                     Toggle(isOn: $m.timelapse) {
                         VStack(alignment: .leading, spacing: 5) {
                             Text("延时模式").font(.system(size: 13, weight: .medium))
-                            Text("识别至少 12 帧的稳定间隔拍摄。每段存入项目同级的「项目名LRT001」等目录，RAW 同名 XMP 和 ACR 随片移动。").font(.system(size: 11)).foregroundStyle(.secondary)
-                        }
+                            Text("识别至少 12 帧的稳定间隔拍摄。每段存入项目内的「项目名LRT001」等目录，下分 Jpg 和 Raw。XMP、ACR 随 RAW 移动。").font(.system(size: 11)).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
                     }.toggleStyle(.switch)
-                    Toggle(isOn: $m.dry) { VStack(alignment: .leading, spacing: 5) { Text("演练模式").font(.system(size: 13, weight: .medium)); Text("查看执行结果，不移动文件，不写入整理日志。") .font(.system(size: 11)).foregroundStyle(.secondary) } }.toggleStyle(.switch)
+                    Toggle(isOn: $m.dry) { VStack(alignment: .leading, spacing: 5) { Text("演练模式").font(.system(size: 13, weight: .medium)); Text("查看执行结果，不移动文件，不写入整理日志。") .font(.system(size: 11)).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading) }.toggleStyle(.switch)
                     }
                 }.padding(24).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 18)).disabled(m.busy)
                 if m.mode == "shadow" {
@@ -1120,7 +1120,7 @@ struct ContentView: View {
     var lrtSummary: String {
         let count = m.preview["lrt_sequences"] ?? 0
         let name = URL(fileURLWithPath: m.root).lastPathComponent
-        return count == 0 ? "未识别到稳定间隔序列" : "延时 \(count) 组 · \(m.preview["lrt_frames"] ?? 0) 帧 · \(m.preview["lrt_files"] ?? 0) 个文件 → 同级目录 \(name)LRT…"
+        return count == 0 ? "未识别到稳定间隔序列" : "延时 \(count) 组 · \(m.preview["lrt_frames"] ?? 0) 帧 · \(m.preview["lrt_files"] ?? 0) 个文件 → 项目内 \(name)LRT… / Jpg、Raw"
     }
     var planned: Int { m.preview.filter { $0.key.hasPrefix("will_rule") }.values.reduce(0,+) }
     func stat(_ title: String, _ count: Int, _ icon: String, bytes: Int64? = nil, hue: FilterPalette = .blue) -> some View {

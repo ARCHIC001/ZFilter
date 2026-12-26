@@ -430,6 +430,11 @@ def is_mirror_directory(path: Path) -> bool:
     return path.name.endswith(SHADOW_SUFFIX) and (path / SHADOW_MARKER).is_file()
 
 
+def is_lrt_folder(path):
+    project,sep,index = path.name.rpartition("LRT")
+    return bool(sep and project==path.parent.name and index.isdigit() and len(index)>=3)
+
+
 def iter_files_recursive(root: Path, excluded_dirs: Set[Path], include_shadow: bool = True,
                          shadow_roots: Optional[Set[Path]] = None,
                          directories: Optional[List[Path]] = None) -> Iterable[Path]:
@@ -444,10 +449,9 @@ def iter_files_recursive(root: Path, excluded_dirs: Set[Path], include_shadow: b
             dpath = cur / d
             if dpath.is_symlink() or (sys.platform == 'win32' and getattr(dpath, 'is_junction', lambda: False)()):
                 continue
-            # Reorganizing the parent must not consume a previous LRT output.
-            project, separator, index = d.rpartition("LRT")
-            if (not include_shadow and separator and project and index.isdigit() and len(index)>=3
-                    and (cur/project/LOG_DIR_NAME).is_dir()):
+            # Keep finished sequences visible to the viewer, outside future organization.
+            if not include_shadow and (is_lrt_folder(dpath) or
+                    (is_lrt_folder(cur) and d in {"Jpg","Raw"})):
                 continue
             if not include_shadow and is_shadow_directory(dpath):
                 continue
@@ -637,7 +641,7 @@ def timelapse_plan(root, rules):
     for run in sorted(runs,key=lambda r:r[0]):
         while True:
             number += 1
-            dest = root.with_name(f"{root.name}LRT{number:03d}")
+            dest = root / f"{root.name}LRT{number:03d}"
             if not os.path.lexists(dest):
                 break
         for _,_,pair in run:
@@ -997,7 +1001,7 @@ def print_preview(
     print_kv("模式", MODE_LABELS.get(mode, mode))
     print_kv("旅行模式", "开启" if travel_mode else "关闭")
     if pre.get("lrt_sequences"):
-        print_kv("延时", f'{pre["lrt_sequences"]} 组 · {pre["lrt_frames"]} 帧 · {pre["lrt_files"]} 个文件 → {root}LRT…')
+        print_kv("延时", f'{pre["lrt_sequences"]} 组 · {pre["lrt_frames"]} 帧 · {pre["lrt_files"]} 个文件 → {root / root.name}LRT…')
     print_kv("规则", str(sorted(rules)))
     print_kv("演练模式", str(dry_run))
     print("-" * 72)
@@ -1174,7 +1178,8 @@ def organize_folder(
         is_proxy = is_raw_video_proxy(f, raw_video_stems)
 
         if f in plan:
-            ok,_ = move_file_and_record(f,plan[f],dry_run,entries)
+            category = "Jpg" if kind=="J" else "Raw"
+            ok,_ = move_file_and_record(f,plan[f]/category,dry_run,entries)
             result.moved += int(ok)
             result.errors += int(not ok)
             if verbose:
@@ -1337,13 +1342,20 @@ def undo_last_execution(root: Path, verbose: bool = True) -> UndoResult:
                 progress_line(idx, total, f"失败 {src_now.name}")
 
     if log_obj.preview.get("lrt_sequences"):
+        sequences = set()
         for folder in {Path(e.dst_after).parent for e in entries if e.reverted}:
-            prefix = root.name+"LRT"
-            if folder.parent == root.parent and folder.name.startswith(prefix) and folder.name[len(prefix):].isdigit():
+            if (folder.name in {"Jpg","Raw"} and folder.parent.parent==root
+                    and is_lrt_folder(folder.parent) and not folder.parent.is_symlink()):
+                sequences.add(folder.parent)
                 try:
                     folder.rmdir()
                 except OSError:
                     pass
+        for directory in sequences:
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
     update_log_file(log_path, log_obj)
     return result
 
@@ -1511,7 +1523,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--dry-run", action="store_true", help="仅用于显示，不影响统计")
 
     for command in (p_pre,p_run):
-        command.add_argument("--timelapse",action="store_true",help="按拍摄间隔将序列归入项目同级 LRT 目录")
+        command.add_argument("--timelapse",action="store_true",help="按拍摄间隔将序列归入项目内 LRT 目录")
     # undo
     p_undo = sub.add_parser("undo", help="撤销上次执行")
     p_undo.add_argument("--folder", required=True, help="待撤销目录（用于定位日志）")
